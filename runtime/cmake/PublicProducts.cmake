@@ -79,7 +79,7 @@ target_compile_definitions(otherm_runtime_common PRIVATE
     _DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION)
 target_link_libraries(otherm_runtime_common PRIVATE
     aurora::gx aurora::pad aurora::si aurora::vi aurora::mtx)
-target_link_libraries(otherm_runtime_common PRIVATE otherm_platform otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls)
+target_link_libraries(otherm_runtime_common PRIVATE otherm_platform otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls otherm::dav1d)
 if(OTHERM_PLATFORM_WINDOWS)
     # ole32/uuid: the first-start game folder picker (game_folder.cpp).
     target_link_libraries(otherm_runtime_common PRIVATE shell32 windowsapp ole32 uuid)
@@ -173,7 +173,7 @@ function(otherm_configure_product target)
     # include the same fat translated headers; bound them by the same pool.
     otherm_bound_translated_compiles(${target})
     target_link_libraries(${target} PRIVATE
-        otherm_platform otherm_base_shared otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls)
+        otherm_platform otherm_base_shared otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls otherm::dav1d)
 
     target_link_libraries(${target} PRIVATE
         aurora::gx aurora::pad aurora::si aurora::vi aurora::mtx)

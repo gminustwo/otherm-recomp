@@ -109,6 +109,30 @@ void AuroraSetWideGameNative(bool enabled);
 // Other M: a movie is up. A full-screen picture still keeps its 16:9 shape, but the bars beside it are black instead
 // of taking its edge columns (which suit a still screen like the wrist-strap one, not a film).
 void AuroraSetFullScreenMovie(bool playing);
+// Other M: HD movie replacement (aurora/lib/gfx/movie_frame.hpp). A decoded picture of an upscaled copy of the playing
+// movie (planar Y'CbCr, 8 bits per sample, or 9-16 stored in 16-bit words) takes the place of the guest texture at
+// guestTexture (the game's own movie frame, as a host pointer) in the draws that sample it.
+typedef struct AuroraMoviePicture {
+  u32 width, height;                 // luma, in samples
+  u32 chromaShiftX, chromaShiftY;    // 1, 1 for 4:2:0
+  u32 bitsPerSample;                 // 8, or 10 / 12 (16-bit words)
+  const void* planes[3];             // Y, Cb, Cr
+  long long strides[3];              // bytes per row
+  u32 matrix;                        // 0 BT.601, 1 BT.709, 2 BT.2020 non-constant
+  bool fullRange;
+} AuroraMoviePicture;
+typedef struct AuroraMovieSource AuroraMovieSource;
+// Any thread (the decoder's): copies the picture into a staging buffer aurora keeps for it, so the planes can be freed
+// on return. NULL while every staging buffer is still in use (try again shortly).
+AuroraMovieSource* AuroraUploadMoviePicture(const AuroraMoviePicture* picture);
+void AuroraReleaseMovieSource(AuroraMovieSource* source);
+// Takes over both sources (either may be NULL) for the next draw of guestTexture. `between`, when not NULL, is the
+// copy's picture halfway to the previous one (a 59.94 FPS copy of a 29.97 FPS movie, whose scenes run at 30 FPS): that
+// frame is then presented twice, one display period apart, first with `between`. guestTexture NULL: no replacement.
+void AuroraSetMoviePicture(const void* guestTexture, AuroraMovieSource* picture, AuroraMovieSource* between);
+// Called on the drawing thread each time a draw samples the replaced guest texture, before the newest picture is
+// taken: the provider may call AuroraSetMoviePicture to hand over the picture for the frame being drawn.
+void AuroraSetMovieProvider(void (*provider)(void* user), void* user);
 // Copies that patch part of a texture (an atlas updated every frame) on or off.
 void AuroraSetTexturePatches(bool enabled);
 // GX decoding time, renderer-lock wait and draw count since the last call (profiling).

@@ -43,6 +43,8 @@ them in place.
 - **Controls**: any controller through a Dolphin Wii Remote profile (`Metroid.ini`), rebinding from Options, rumble,
   the mouse as the Wii pointer, real Wii Remotes over Bluetooth.
 - **Textures**: Dolphin-style texture packs, with optional prefetch.
+- **HD movies**: an upscaled copy of a movie plays in place of the game's 640x480 one, at any resolution and frame
+  rate (a 60 FPS copy plays at 60 FPS). See [HD movies](#hd-movies).
 - **Saves**: imports your Dolphin save.
 - **Cheats**: infinite energy and missiles, 360-degree movement, a minimap that faces north, and Gecko codes.
 - **Mods**: Riivolution packs and [Other M Redux](#mods), dropped into the mods folder as they are downloaded.
@@ -64,6 +66,17 @@ Hard Mode from the start, concentration at any energy (it takes twice as long), 
 press 1; with the default controls, B and X on the controller), the stuck Sector 3 door opened, and cutscenes showing
 the suit Samus has. Redux's optional Maxximum Edition soundtrack is off until you turn it on in Options > Mods.
 Redux's Classic Controller and Nunchuk support isn't needed here, as the port has its own controller support.
+
+## HD movies
+
+The game's movies (`movie/*.sfd` on the disc) are 640x480 at 29.97 FPS. An upscaled copy of one, made with your own
+tools from your own disc, plays in its place: put it in `UserData/movies` (Options > Textures > **Open the HD movies
+folder**) as `<name>.ivf`, named after the movie it replaces (`dm01to02.ivf` for `movie/dm01to02.sfd`). A copy is AV1
+video in an IVF file, 8 or 10 bits, at any size and frame rate: make it 16:9 (3840x2160, say) from the whole 640x480
+picture, which the game shows stretched to 16:9. A copy at twice the frame rate (59.94 FPS) plays at 60 FPS, as the
+game draws movies at 30. The game still plays its own movie underneath: its sound, subtitles, timing and skipping
+are unchanged, and the copy follows it frame by frame. A mod that replaces a movie can carry its own copy in a
+`movies` folder of its own. Options > Textures > **HD movies** turns them off.
 
 ## Installing on Windows
 

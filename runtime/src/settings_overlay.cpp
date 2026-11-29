@@ -79,6 +79,7 @@ extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
 #include <aurora/gfx.h>
 #include "updater.h"
 #include "discord_presence.h"
+#include "hd_movie.h"
 #include "mod_install.h"
 #include "hle/storage/riivolution.h"
 #include "mod_runtime.h"
@@ -2076,6 +2077,19 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"Open the texture packs folder", "", [packs](int d) {
             if (d == 0) OpenFolder(packs);
         }, "Put a pack's folder here (Dolphin packs work as they are), then pick Read the packs again."});
+        // Upscaled copies of the movies (hd_movie.h).
+        const size_t movies = HdMovie::InstalledCount();
+        rows.push_back({"HD movies", OnOff(HdMovie::Enabled()), [](int) { HdMovie::SetEnabled(!HdMovie::Enabled()); },
+                        !HdMovie::Enabled() ? "Off: the game's own 640x480 movies."
+                        : movies == 0       ? "On, but there are no copies in the movies folder yet."
+                                            : "Plays the " + Thousands(movies) +
+                                                  " upscaled movie copies in the movies folder in place of the game's."});
+        rows.push_back({"Open the HD movies folder", "", [](int d) {
+            if (d != 0) return;
+            std::error_code error;
+            std::filesystem::create_directories(HdMovie::Folder(), error);
+            OpenFolder(HdMovie::Folder());
+        }, "An upscaled copy of movie/<name>.sfd goes here as <name>.ivf (AV1, any size and frame rate)."});
     } else if (tab == kOptSaves) {
         TakePickedFolder();
         const std::optional<DolphinImport::Save> dolphin = DolphinImport::FindSave();

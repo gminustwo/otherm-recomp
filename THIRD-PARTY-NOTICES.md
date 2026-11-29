@@ -116,7 +116,7 @@ Source: <https://github.com/higan-emu/libco>. Full license text:
 ## Fetched at build time and redistributed in release builds
 
 These are pinned in `aurora/extern/CMakeLists.txt`, `aurora/CMakeLists.txt`,
-`aurora/cmake/AuroraDawnProvider.cmake`, (for Mbed TLS) `runtime/CMakeLists.txt` and (for nod's C library on Android)
+`aurora/cmake/AuroraDawnProvider.cmake`, (for Mbed TLS) `runtime/CMakeLists.txt`, (for dav1d) `runtime/cmake/Dav1dPin.cmake` and (for nod's C library on Android)
 `tools/build-android.ps1`. They are
 not stored in this repository; the build downloads them (`tools/fetch-dependencies.ps1` on Windows) - each
 fetch is pinned to an exact version with a checked SHA-256 - and links or redistributes the resulting
@@ -125,6 +125,7 @@ binaries. Their license texts are included in the releases' `licenses/` folder.
 | Component | Version | License | Upstream |
 | --- | --- | --- | --- |
 | Mbed TLS | 3.6.7 | Apache-2.0 / GPL-2.0-or-later | <https://github.com/Mbed-TLS/mbedtls> |
+| dav1d (AV1 decoder: HD movie copies) | 1.5.4 | BSD-2-Clause | <https://code.videolan.org/videolan/dav1d> |
 | Dawn (WebGPU) | `v20260603.191052` prebuilt | BSD-3-Clause | <https://dawn.googlesource.com/dawn> |
 | Tint (part of Dawn) | with Dawn | BSD-3-Clause | <https://dawn.googlesource.com/dawn> |
 | DirectXShaderCompiler (`dxcompiler.dll`) | with Dawn | NCSA / University of Illinois Open Source | <https://github.com/microsoft/DirectXShaderCompiler> |
@@ -170,6 +171,7 @@ are not redistributed in releases.
 | LLVM (Linux builds) | Apache-2.0 with LLVM Exception | <https://github.com/llvm/llvm-project> |
 | CMake | BSD-3-Clause | <https://cmake.org/> |
 | Ninja | Apache-2.0 | <https://ninja-build.org/> |
+| NASM (assembles dav1d's x86 code) | BSD-2-Clause | <https://www.nasm.us/> |
 
 The Windows build links llvm-mingw's `libc++.dll` and `libunwind.dll`, which are copied beside the program.
 

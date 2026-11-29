@@ -5,6 +5,7 @@
 #include "gfx/common.hpp"
 #include "gfx/efb_ram_copy.hpp"
 #include "gfx/frame_costs.hpp"
+#include "gfx/movie_frame.hpp"
 #include "gfx/texture_replacement.hpp"
 #include "gx/gx.hpp"
 #include "dolphin/vi/vi_internal.hpp"
@@ -1662,6 +1663,7 @@ struct SealedFrameContext {
   uint32_t logicalFrame = 0;
   bool interpolationActive = false;
   bool replayInterpolatedFrames = false;
+  bool replaySafe = false;  // the frame can be encoded twice (gx::frame_interpolation_replay_safe), latched at seal
   bool metalfxEnabled = false;
 };
 
@@ -1698,7 +1700,8 @@ void seal_frame_locked(gfx::SealedFrame& sealedFrame, SealedFrameContext& ctx) {
   ctx.interpolatedFrameCount = gx::interpolated_frame_count();
   ctx.schedule = gx::interpolation_slot_schedule();
   ctx.interpolationActive = ctx.interpolatedFrameCount != 0;
-  ctx.replayInterpolatedFrames = ctx.interpolationActive && gx::frame_interpolation_replay_safe();
+  ctx.replaySafe = gx::frame_interpolation_replay_safe();
+  ctx.replayInterpolatedFrames = ctx.interpolationActive && ctx.replaySafe;
   ctx.scheduleBaseNanos = g_presentScheduleBaseNanos.load(std::memory_order_acquire);
   ctx.scheduleIntervalNanos = g_presentScheduleIntervalNanos.load(std::memory_order_acquire);
   const auto windowSize = window::get_window_size();
@@ -1799,6 +1802,32 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
     }
   }
 
+  // Other M: a movie scene runs at 30 FPS. When the movie's HD copy has a picture between this frame's and the last one
+  // (gfx/movie_frame.hpp), the frame is presented twice: replayed first with that picture (no interpolated uniforms
+  // were recorded, so the replay draws the frame as it is), then natively one display period later. Not with
+  // interpolation slots, which already present in between, nor when a replay is unsafe.
+  const bool movieBetween =
+      !ctx.interpolationActive && ctx.replaySafe && gfx::sealed_frame_has_movie_between(sealedFrame);
+  if (movieBetween) {
+    gfx::render(sealedFrame, encoder, 0, false);
+    auto image = acquire_presentation_image(0, ctx.snapshotWidth, ctx.snapshotHeight);
+    encode_presentation_snapshot(encoder, ctx.presentSource, *image, true, ctx.metalfxEnabled);
+    presentationJobs.push_back({
+        .image = std::move(image),
+        .logicalFrame = ctx.logicalFrame,
+        .presentAt = slotPresentDeadline(ctx.interpolatedFrameCount),
+        .interpolated = true,
+    });
+    submitEncodedSlot(encoder);
+    encoder = g_device.CreateCommandEncoder(&encoderDescriptor);
+  }
+  const auto nativeDeadline = [&] {
+    auto deadline = slotPresentDeadline(ctx.interpolatedFrameCount);
+    if (movieBetween && deadline != PresentClock::time_point{})
+      deadline += std::chrono::nanoseconds{static_cast<int64_t>(ctx.scheduleIntervalNanos)};
+    return deadline;
+  };
+
   // A demanded CPU-visible EFB readback submits a prefix of the frame, so replaying the resumed
   // stream would mutate an already-rendered EFB. Render once, then duplicate into the slots.
   gfx::render(sealedFrame, encoder, -1, true);
@@ -1830,19 +1859,21 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
     }
   }
   if (presentNative) {
-    auto finalImage =
-        acquire_presentation_image(ctx.interpolatedFrameCount, ctx.snapshotWidth, ctx.snapshotHeight);
+    auto finalImage = acquire_presentation_image(movieBetween ? 1 : ctx.interpolatedFrameCount, ctx.snapshotWidth,
+                                                 ctx.snapshotHeight);
     encode_presentation_snapshot(encoder, ctx.presentSource, *finalImage, true, ctx.metalfxEnabled,
                                  duplicatedMetalFXOutput ? &duplicatedMetalFXOutput : nullptr);
     presentationJobs.push_back({
         .image = std::move(finalImage),
         .logicalFrame = ctx.logicalFrame,
-        .presentAt = slotPresentDeadline(ctx.interpolatedFrameCount),
+        .presentAt = nativeDeadline(),
         .interpolated = false,
     });
   }
   auto pendingFrameCapture = encode_frame_capture(encoder, ctx.presentSource);
   submitEncodedSlot(encoder);
+  // Movie pictures copied in this frame: their staging buffers map again once the GPU is done (gfx/movie_frame.hpp).
+  gfx::movie_frame::frame_submitted();
 
   // Late slots were skipped above and the frame itself presents as soon as it can, on the VI grid (no slide
   // by a whole frame, which held the picture and added a frame of latency that never went away). The cursor

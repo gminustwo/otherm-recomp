@@ -11,6 +11,7 @@
 #include "pipeline_cache.hpp"
 #include "tex_copy_conv.hpp"
 #include "tex_palette_conv.hpp"
+#include "movie_frame.hpp"
 #include "tex_blur.hpp"
 #include "texture_replacement.hpp"
 #include "texture.hpp"
@@ -197,6 +198,7 @@ struct RenderPass {
   bool snapshotColorResolveSource = false;
   std::vector<tex_palette_conv::ConvRequest> paletteConvs;
   std::vector<tex_blur::Request> blurs;
+  std::vector<movie_frame::Conv> movieConvs;
   // Copies of this pass's resolve target into a region of another texture (add_resolve_patch).
   struct Patch {
     TextureHandle dst;
@@ -776,6 +778,25 @@ void queue_texture_blur(tex_blur::Request req) {
   g_renderPasses[g_currentRenderPass].blurs.push_back(std::move(req));
 }
 
+void queue_movie_conv(const movie_frame::Conv& conv) {
+  if (!has_current_render_pass()) return;
+  auto& convs = g_renderPasses[g_currentRenderPass].movieConvs;
+  for (auto& queued : convs) {
+    if (queued.target == conv.target) {
+      queued = conv;
+      return;
+    }
+  }
+  convs.push_back(conv);
+}
+
+bool sealed_frame_has_movie_between(const SealedFrame& frame) noexcept {
+  for (const auto& pass : frame.data().passes)
+    for (const auto& conv : pass.movieConvs)
+      if (conv.between) return true;
+  return false;
+}
+
 void push_color_fill(const ClipRect& rect, const Vec4<float>& color) noexcept {
   if (!has_current_render_pass() || rect.width <= 0 || rect.height <= 0) {
     return;
@@ -959,6 +980,7 @@ void initialize() {
   tex_copy_conv::initialize();
   tex_palette_conv::initialize();
   tex_blur::initialize();
+  movie_frame::initialize();
   texture_replacement::initialize();
 
   // For uniform & storage buffer offset alignments
@@ -1085,6 +1107,7 @@ void shutdown() {
   tex_copy_conv::shutdown();
   tex_palette_conv::shutdown();
   tex_blur::shutdown();
+  movie_frame::shutdown();
   texture_replacement::shutdown();
   gx::shutdown();
 
@@ -1461,6 +1484,10 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
       // every interpolation slot gives the same result.
       for (const auto& blur : passInfo.blurs) {
         tex_blur::run(cmd, blur);
+      }
+      // A replayed slot shows the movie's in-between picture, the native frame its own.
+      for (const auto& conv : passInfo.movieConvs) {
+        movie_frame::run(cmd, conv, !nativeSlot);
       }
     }
     const bool hasRenderWork = passInfo.clearColor || passInfo.clearDepth || !passInfo.commands.empty();
