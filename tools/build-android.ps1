@@ -210,6 +210,24 @@ foreach ($d in 'classes', 'dex', 'lib\arm64-v8a', 'assets\runtime') { [IO.Direct
 $strip = Join-Path $ndkBin 'llvm-strip.exe'
 Invoke-Step 'strip' $strip @('--strip-debug', '-o', (Join-Path $stage 'lib\arm64-v8a\libmain.so'), $so)
 Copy-Item -LiteralPath (Join-Path $nodDir 'lib\libnod.so') -Destination (Join-Path $stage 'lib\arm64-v8a\libnod.so')
+# Every library the native code needs is Android's own (a stub in the NDK's sysroot for API $minSdk) or packed beside
+# it in the APK: v1.0.1 shipped needing libpng16.so and started on no device ("dlopen failed: library libpng16.so not
+# found", GitHub #11, #28, #29).
+$readelf = Join-Path $ndkBin 'llvm-readelf.exe'
+$systemLibs = Join-Path $ndk "toolchains\llvm\prebuilt\windows-x86_64\sysroot\usr\lib\aarch64-linux-android\$minSdk"
+$packed = Join-Path $stage 'lib\arm64-v8a'
+$unmet = @()
+foreach ($lib in Get-ChildItem -LiteralPath $packed -Filter '*.so') {
+    $needed = @(& $readelf -d $lib.FullName | ForEach-Object { if ($_ -match '\(NEEDED\)\s+Shared library: \[(.+)\]') { $Matches[1] } })
+    if ($LASTEXITCODE -ne 0 -or $needed.Count -eq 0) { throw "llvm-readelf could not read $($lib.Name)'s dependencies" }
+    foreach ($name in $needed) {
+        if (-not (Test-Path -LiteralPath (Join-Path $systemLibs $name)) -and -not (Test-Path -LiteralPath (Join-Path $packed $name))) {
+            $unmet += "$($lib.Name) needs $name"
+        }
+    }
+    Set-Status "$($lib.Name) needs: $($needed -join ', ')"
+}
+if ($unmet) { throw "the APK would not start: $($unmet -join '; ') (neither Android's own library nor in the APK)" }
 
 # The files a desktop build keeps beside the program (OtherMActivity unpacks them into the app's runtime folder), the
 # version the updater compares, the default controller profile, the licenses.
