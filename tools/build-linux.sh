@@ -43,6 +43,25 @@ EOF
 fi
 bin=$tools/toolchain-x86_64/bin
 
+# NASM assembles dav1d's x86 code (HD movie copies, runtime/cmake/Dav1d.cmake); built once from its pinned source.
+nasm_version=2.16.03
+nasm=$tools/nasm-$nasm_version/bin/nasm
+if [[ ! -x $nasm ]]; then
+    archive=$root/toolchain/downloads/nasm-$nasm_version.tar.xz
+    if [[ ! -f $archive ]]; then
+        mkdir -p "$(dirname "$archive")"
+        curl -fL -o "$archive.partial" "https://www.nasm.us/pub/nasm/releasebuilds/$nasm_version/nasm-$nasm_version.tar.xz"
+        mv "$archive.partial" "$archive"
+    fi
+    [[ $(sha256sum "$archive" | awk '{print $1}') == 1412a1c760bbd05db026b6c0d1657affd6631cd0a63cddb6f73cc6d4aa616148 ]] ||
+        { echo "nasm-$nasm_version.tar.xz: wrong SHA-256" >&2; exit 1; }
+    rm -rf "$work/nasm-src" && mkdir -p "$work/nasm-src"
+    tar -xJf "$archive" -C "$work/nasm-src" --strip-components=1
+    (cd "$work/nasm-src" && CC="$bin/clang" ./configure --prefix="$tools/nasm-$nasm_version" >/dev/null &&
+        make -j"$jobs" nasm >/dev/null && mkdir -p "$tools/nasm-$nasm_version/bin" && cp nasm "$nasm")
+    rm -rf "$work/nasm-src"
+fi
+
 echo "copying sources to $src"
 rsync -a --delete "$root/runtime/" "$src/runtime/"
 rsync -a --delete --exclude /build/ "$root/aurora/" "$src/aurora/"
@@ -74,6 +93,6 @@ fi
     -DAURORA_DAWN_PROVIDER=package -DAURORA_SDL3_PROVIDER=vendor -DCMAKE_POLICY_DEFAULT_CMP0168=NEW \
     -DCMAKE_ASM_FLAGS="-Wa,--noexecstack -ffile-prefix-map=$work=/otherm-linux" \
     -DCMAKE_C_FLAGS="-ffile-prefix-map=$work=/otherm-linux" -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$work=/otherm-linux" \
-    -DOTHERM_TRANSLATED_COMPILE_JOBS="$jobs" "${deps[@]}"
+    -DOTHERM_TRANSLATED_COMPILE_JOBS="$jobs" -DOTHERM_NASM="$nasm" "${deps[@]}"
 "$bin/cmake" --build "$work/build" --target OtherMRecompiled --parallel "$jobs"
 echo "DONE: $work/build/MetroidOtherM"

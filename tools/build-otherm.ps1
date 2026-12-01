@@ -127,17 +127,19 @@ if ($TranslateOnly) { Set-Status 'translate only: done'; exit 0 }
 
 # 2. Toolchain and dependencies
 if (-not $SkipTools) {
-    if (-not (Test-Path -LiteralPath (Join-Path $toolchain 'llvm-mingw\bin\x86_64-w64-mingw32-clang++.exe'))) {
-        Set-Status 'tools: downloading llvm-mingw, CMake and Ninja'
+    if (-not (Test-Path -LiteralPath (Join-Path $toolchain 'llvm-mingw\bin\x86_64-w64-mingw32-clang++.exe')) -or
+        -not (Test-Path -LiteralPath (Join-Path $toolchain 'nasm\nasm.exe'))) {
+        Set-Status 'tools: downloading llvm-mingw, CMake, Ninja and NASM'
         & (Join-Path $PSScriptRoot 'fetch-tools.ps1') -Destination $toolchain *>&1 |
             ForEach-Object { "$_" } | Out-File -LiteralPath (Join-Path $logs 'tools.log') -Encoding utf8
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $dependencies 'dawn_prebuilt\bin\webgpu_dawn.dll'))) {
+    if (-not (Test-Path -LiteralPath (Join-Path $dependencies 'dawn_prebuilt\bin\webgpu_dawn.dll')) -or
+        -not (Test-Path -LiteralPath (Join-Path $dependencies 'dav1d\meson.build'))) {
         Set-Status 'dependencies: downloading the pinned source trees and Dawn'
         & (Join-Path $PSScriptRoot 'fetch-dependencies.ps1') -Destination $dependencies *>&1 |
             ForEach-Object { "$_" } | Out-File -LiteralPath (Join-Path $logs 'dependencies.log') -Encoding utf8
     }
-    foreach ($tool in @('llvm-mingw\bin\x86_64-w64-mingw32-clang++.exe', 'CMake\bin\cmake.exe', 'Ninja\ninja.exe')) {
+    foreach ($tool in @('llvm-mingw\bin\x86_64-w64-mingw32-clang++.exe', 'CMake\bin\cmake.exe', 'Ninja\ninja.exe', 'nasm\nasm.exe')) {
         if (-not (Test-Path -LiteralPath (Join-Path $toolchain $tool))) { throw "Toolchain file missing after setup: $tool (see build-logs\tools.log)" }
     }
     if (-not (Test-Path -LiteralPath (Join-Path $dependencies 'dawn_prebuilt\bin\webgpu_dawn.dll'))) {

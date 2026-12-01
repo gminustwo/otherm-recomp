@@ -15,9 +15,12 @@
 // Ultrawide: a movie's frame is a full-screen picture (640x480 RGBA8) kept in its 16:9 shape; while a movie is preparing
 // or playing aurora leaves the bars beside it black instead of filling them with the picture's edge columns
 // (AuroraSetFullScreenMovie, cleared a few frames after the last update of a live player: OthermMovieFrame).
+//
+// HD copies (hd_movie.h): each update of a preparing or playing player tells HdMovie which frame the game shows.
 #include "hle_stubs.h"
 
 #include "abi_bridge.h"
+#include "hd_movie.h"
 #include "memory.h"
 #include "runtime_log.h"
 
@@ -69,6 +72,7 @@ void OthermMovieFrame() {
     if (seen != 0 && VI_HLE_PresentedFrames() + 1u - seen > kMovieLingerFrames) {
         g_movieSeen.store(0, std::memory_order_relaxed);
         AuroraSetFullScreenMovie(false);
+        HdMovie::StopAll();
         RT_LOGF(RT_TAG_RUNTIME, "[movie] no movie up: full-screen pictures fill the bars with their edges again\n");
     }
 }
@@ -91,6 +95,7 @@ extern "C" void OthermMoviePlayerUpdate_HLE(CpuContext* ctx) {
             AuroraSetFullScreenMovie(true);
             RT_LOGF(RT_TAG_RUNTIME, "[movie] a movie is up in player 0x%08X: black bars beside it in Fill\n", player);
         }
+        HdMovie::Update(player, stat);
     }
     bool skipped = false;
     if (stat == kStatPlaying && TakeSkipRequest()) {
@@ -98,6 +103,7 @@ extern "C" void OthermMoviePlayerUpdate_HLE(CpuContext* ctx) {
         RT_LOGF(RT_TAG_RUNTIME, "[movie] skipped the movie playing in player 0x%08X\n", player);
     }
     if (stat == kStatPlayEnd || stat == kStatError || skipped) {
+        HdMovie::Ended(player);
         ctx->gpr[3] = handle;
         ctx->lr = 0x80158B54u;
         InvokeDirectCpu<0x80051544u>(ctx);  // destroys the Sofdec handle

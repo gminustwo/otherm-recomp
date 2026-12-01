@@ -68,6 +68,7 @@ struct RuntimeUserConfig {
     std::optional<bool> showFps;
     std::optional<bool> mousePointer;   // [input] mouse_pointer: the mouse aims the Wii pointer (default on)
     std::optional<bool> frameGraph;     // [video] frame_graph, frame times under the FPS counter
+    std::optional<bool> hdMovies;       // [video] hd_movies: upscaled movie copies (hd_movie.cpp), default on
     std::optional<bool> vsync;          // [video] vsync, presents wait for the display
     std::optional<uint32_t> disabledPostProcessingPaths;
     std::optional<float> audioVolume;
@@ -620,6 +621,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
     config.mousePointer = FindConfigValue<bool>(document, "input", "mouse_pointer");
     config.frameGraph = FindConfigValue<bool>(document, "video", "frame_graph");
+    config.hdMovies = FindConfigValue<bool>(document, "video", "hd_movies");
     config.vsync = FindConfigValue<bool>(document, "video", "vsync");
     config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
     config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
@@ -920,6 +922,16 @@ inline bool FrameGraph(bool fallback = false) {
 inline bool SetFrameGraph(bool value) {
     Mutable().frameGraph = value;
     return WriteSetting("video", "frame_graph", value ? "true" : "false");
+}
+
+// HD movie replacements (hd_movie.cpp): an upscaled AV1 copy of a movie plays in its place when one is installed.
+inline bool HdMovies(bool fallback = true) {
+    return Get().hdMovies.value_or(fallback);
+}
+
+inline bool SetHdMovies(bool value) {
+    Mutable().hdMovies = value;
+    return WriteSetting("video", "hd_movies", value ? "true" : "false");
 }
 
 inline bool VSync(bool fallback = false) {
@@ -1537,6 +1549,9 @@ inline void LogLoadedConfig() {
             }
             if (config.discordPresence) {
                 std::cout << " discord_presence=" << (*config.discordPresence ? "true" : "false");
+            }
+            if (config.hdMovies) {
+                std::cout << " hd_movies=" << (*config.hdMovies ? "true" : "false");
             }
             if (config.nandRoot) {
                 std::cout << " nand_root=" << *config.nandRoot;

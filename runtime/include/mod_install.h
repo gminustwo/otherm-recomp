@@ -5,8 +5,9 @@
 #include <string>
 #include <vector>
 
-// Mods live in <UserData>/mods/<name>: files/ replaces game files (riivolution.cpp), textures/ replaces textures, a
-// Riivolution pack (or Other M Redux's own files) says what it replaces. A .zip dropped in the mods folder is
+// Mods live in <UserData>/mods/<name>: files/ replaces game files (riivolution.cpp), textures/ replaces textures,
+// movies/ holds HD copies of movies (hd_movie.h), a Riivolution pack (or Other M Redux's own files) says what it
+// replaces. A .zip dropped in the mods folder is
 // unpacked into its own mod folder at the next start: one with textures/ or code/ before the window opens (those
 // load with it), any other on a worker while the start screen shows its progress; the game boots once it is done.
 // A file named "disabled" inside a mod folder turns it off (the Options menu's Mods page).
@@ -18,6 +19,11 @@ struct Mod {
 std::filesystem::path Folder();
 // At start, before the window opens.
 void StartInstallingDroppedZips();
+// Options > Mods > Refresh: zips dropped in the mods folder since the start, all unpacked on the worker (a mod with
+// textures/ or code/ then applies at the next start; HD movies at once). False when there are none or the worker is
+// still busy.
+bool InstallDroppedZipsNow();
+size_t DroppedZipCount();  // zips in the mods folder not unpacked yet
 struct InstallStatus {
     bool busy = false;
     std::string name;        // the zip being unpacked
@@ -33,6 +39,7 @@ void SetEnabled(const std::string& name, bool enabled);
 // zip64 too). False with `error` on failure.
 bool ExtractZip(const std::filesystem::path& zip, const std::filesystem::path& dest, std::string& error,
                 const std::function<void(uint64_t done, uint64_t total)>& progress = {});
-// OTHERM_SELFTEST=1: a wrapped mod zip unpacks, one slipping out of its folder is refused, Redux's layout is a mod.
+// OTHERM_SELFTEST=1: a wrapped mod zip unpacks, one slipping out of its folder is refused, Redux's layout and a zip of
+// HD movie copies alone are mods.
 bool SelfCheck();
 } // namespace ModInstall

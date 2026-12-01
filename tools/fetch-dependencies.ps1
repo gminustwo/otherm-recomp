@@ -19,6 +19,7 @@ $auroraExtern = Join-Path $repoRoot 'aurora\extern\CMakeLists.txt'
 $auroraDawn = Join-Path $repoRoot 'aurora\cmake\AuroraDawnProvider.cmake'
 $auroraLibUsb = Join-Path $repoRoot 'aurora\cmake\AuroraLibUSB.cmake'
 $auroraSdl = Join-Path $repoRoot 'aurora\cmake\AuroraSDL3Provider.cmake'
+$dav1dPin = Join-Path $repoRoot 'runtime\cmake\Dav1dPin.cmake'
 
 # Name = directory under the destination; FetchContent maps it back through
 # FETCHCONTENT_SOURCE_DIR_<UPPERCASE NAME> (NativeBuildFlags.ps1), so the names are the declared
@@ -40,6 +41,12 @@ $packages = @(
         Uris = @('https://github.com/theofficialgman/dawn-build/releases/download/v20260603.191052/dawn-windows-amd64.tar.gz')
         Pins = @(@{ File = $auroraCMake; Text = 'set(AURORA_DAWN_VERSION "v20260603.191052"' },
                  @{ File = $auroraDawn; Text = 'SHA256=13be9cff8b9b179c42dcd16aeabb6effcc8f0dfdcc14463eda2a5caeda225142' })
+    },
+    [pscustomobject]@{
+        # HD movie replacements (runtime/cmake/Dav1d.cmake builds it).
+        Name = 'dav1d'; File = 'dav1d-1.5.4.tar.xz'
+        Uris = @('https://downloads.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz')
+        Pins = @(@{ File = $dav1dPin; Text = 'set(OTHERM_DAV1D_VERSION "1.5.4")' })
     },
     [pscustomobject]@{
         Name = 'fmt'; File = 'fmt-11.1.4.tar.gz'

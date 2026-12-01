@@ -360,6 +360,14 @@ void queue_palette_conv(tex_palette_conv::ConvRequest req);
 // A blur (tex_blur.hpp) run at the start of the current render pass, after its palette conversions: so after the
 // copy that ended the pass before, and before this pass samples anything.
 void queue_texture_blur(tex_blur::Request req);
+namespace movie_frame {
+struct Conv;
+} // namespace movie_frame
+// Other M: an HD movie picture's conversion (movie_frame.hpp), run at the start of the current render pass after its
+// blurs; a second one for the same target in the same pass replaces the first.
+void queue_movie_conv(const movie_frame::Conv& conv);
+// The sealed frame carries an in-between movie picture: it is presented twice (aurora.cpp encode_sealed_frame).
+bool sealed_frame_has_movie_between(const SealedFrame& frame) noexcept;
 
 Range push_verts(const uint8_t* data, size_t length);
 template <typename T>

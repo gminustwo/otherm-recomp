@@ -161,6 +161,10 @@ if(NOT OTHERM_PLATFORM_WINDOWS)
     target_link_libraries(otherm_mbedtls INTERFACE MbedTLS::mbedtls MbedTLS::mbedx509 MbedTLS::mbedcrypto)
 endif()
 
+# dav1d decodes HD movie replacements (src/hd_movie.cpp); pinned in cmake/Dav1dPin.cmake, offline on Windows through
+# dependencies\dav1d (tools/fetch-dependencies.ps1).
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/Dav1d.cmake")
+
 set(OTHERM_TRANSLATED_COMPILE_JOBS 0 CACHE STRING
     "Cap on concurrently compiling translated shard TUs via a Ninja job pool (0 = uncapped). \
 Scheduling only - never affects output bytes, so it is deliberately outside the canonical flag fingerprint.")
@@ -189,6 +193,8 @@ set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/guest_profiler.cpp" P
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/button_icons.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 # Discord Rich Presence includes <windows.h> (its pipe) and the socket headers; keep it out of the unity batches too.
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/discord_presence.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+# HD movies: the IVF reader's small helpers (Le32, SeekTo...) stay out of the unity batches' shared namespace.
+set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/hd_movie.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 # Match the optimization policy of the translated callers as well as their FP policy.
 set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/ppc_quantized.cpp" APPEND PROPERTY
     COMPILE_OPTIONS -O2 -fno-slp-vectorize)
@@ -525,7 +531,7 @@ else()
         target_compile_definitions(otherm_macos_native_compile PRIVATE SDL_MAIN_HANDLED TARGET_PC)
         target_link_libraries(otherm_macos_native_compile PRIVATE
             aurora::gx aurora::pad aurora::si aurora::vi aurora::mtx
-            otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls)
+            otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls otherm::dav1d)
         if(OTHERM_PLATFORM_MACOS_X86_64)
             target_link_libraries(otherm_macos_native_compile PRIVATE otherm::libco)
             # Keep this compile-only audit on the same Haswell-era x86-64-v3

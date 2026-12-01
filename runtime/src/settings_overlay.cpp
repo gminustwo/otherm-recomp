@@ -79,6 +79,7 @@ extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
 #include <aurora/gfx.h>
 #include "updater.h"
 #include "discord_presence.h"
+#include "hd_movie.h"
 #include "mod_install.h"
 #include "hle/storage/riivolution.h"
 #include "mod_runtime.h"
@@ -2076,6 +2077,22 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"Open the texture packs folder", "", [packs](int d) {
             if (d == 0) OpenFolder(packs);
         }, "Put a pack's folder here (Dolphin packs work as they are), then pick Read the packs again."});
+        // Upscaled copies of the movies (hd_movie.h).
+        const HdMovie::Copies movies = HdMovie::InstalledCopies();
+        rows.push_back({"HD movies", OnOff(HdMovie::Enabled()), [](int) { HdMovie::SetEnabled(!HdMovie::Enabled()); },
+                        !HdMovie::Enabled() ? "Off: the game's own 640x480 movies."
+                        : movies.movies == 0
+                            ? "On, but there are no copies in the movies folder or an enabled mod yet."
+                            : "Plays the upscaled copies of " + Thousands(movies.movies) +
+                                  (movies.movies == 1 ? " movie" : " movies") + " from " +
+                                  HdMovie::DescribeSources(movies) + " in place of the game's."});
+        rows.push_back({"Open the HD movies folder", "", [](int d) {
+            if (d != 0) return;
+            std::error_code error;
+            std::filesystem::create_directories(HdMovie::Folder(), error);
+            OpenFolder(HdMovie::Folder());
+        }, "An upscaled copy of movie/<name>.sfd goes here as <name>.ivf (AV1, any size and frame rate). A mod can "
+           "carry copies too, in a movies folder of its own."});
     } else if (tab == kOptSaves) {
         TakePickedFolder();
         const std::optional<DolphinImport::Save> dolphin = DolphinImport::FindSave();
@@ -2182,9 +2199,24 @@ std::vector<OptRow> OptionsRows(int tab) {
                 }, option.section + ": one of this mod's own options. " + applies});
             }
         }
+        // A zip dropped in the mods folder while the game runs waits for the next start, unless Refresh unpacks it now
+        // (mod_install.h); a mod's folder shows up by itself.
+        const bool installing = ModInstall::Installing().busy;
+        const size_t newZips = installing ? 0 : ModInstall::DroppedZipCount();
+        OptRow refresh{"Refresh",
+                       installing     ? std::string("Installing")
+                       : newZips == 0 ? std::string()
+                                      : Thousands(newZips) + (newZips == 1 ? " new zip" : " new zips"),
+                       [](int d) {
+                           if (d == 0) ModInstall::InstallDroppedZipsNow();
+                       },
+                       "Unpacks a mod's zip added to the mods folder since the game started, with its progress here. "
+                       "HD movies play from it right away; other mods apply the next time the game starts."};
+        refresh.button = true;  // A / a click, no arrows: the value only says what is waiting
+        rows.push_back(std::move(refresh));
         rows.push_back({"Open the mods folder", "", [](int d) {
             if (d == 0) OpenFolder(ModInstall::Folder());
-        }, "Put a mod's .zip (or its folder) here; it is installed the next time the game starts."});
+        }, "Put a mod's .zip (or its folder) here; a zip is installed the next time the game starts, or now with Refresh."});
     } else {
         // The controls as a table: what each does, the controller's button (Metroid.ini, virtual_remote.cpp) and the
         // keyboard's key (Config.toml [keyboard], keybinds.cpp). Pick a cell and press the new button or key; a cell

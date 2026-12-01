@@ -12,6 +12,7 @@
 #include "../gfx/pipeline_cache.hpp"
 #include "../dolphin/gx/__gx.h"
 #include "../gfx/texture_replacement.hpp"
+#include "../gfx/movie_frame.hpp"
 #include "dolphin/gx/GXAurora.h"
 #include "gx.hpp"
 #include "gx_fmt.hpp"
@@ -3478,7 +3479,22 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount,
 
   resolve_sampled_textures(info);
 
+  // Other M: an HD copy of the playing movie (AuroraSetMoviePicture) stands in for the game's movie frame in this draw
+  // only; the resolved binding goes back afterwards, so the texture memos above never hold the stand-in.
+  int movieSlot = -1;
+  gfx::TextureBind movieSaved;
+  for (u32 i = 0; i < MaxTextures && info.sampledTextures.any(); ++i) {
+    if (!info.sampledTextures.test(i)) continue;
+    const GXTexObj_& obj = g_gxState.loadedTextures[i];
+    if (auto hd = gfx::movie_frame::replacement_for(obj.data, obj.format())) {
+      movieSlot = static_cast<int>(i);
+      movieSaved = g_gxState.textures[i];
+      g_gxState.textures[i] = gfx::TextureBind{movieSaved.texObj, std::move(hd)};
+      break;
+    }
+  }
   const auto bindGroups = build_bind_groups(info);
+  if (movieSlot >= 0) g_gxState.textures[movieSlot] = std::move(movieSaved);
 
   const bool uberDraw = draw_with_ubershader(pipelineState);
   const auto pipeline = uberDraw ? pipelineState.uberRef : pipelineState.ref;

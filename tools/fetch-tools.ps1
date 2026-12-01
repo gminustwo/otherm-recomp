@@ -1,4 +1,4 @@
-# Downloads the pinned Windows build tools (llvm-mingw, CMake, Ninja) into toolchain\ (or -Destination), checking
+# Downloads the pinned Windows build tools (llvm-mingw, CMake, Ninja, NASM) into toolchain\ (or -Destination), checking
 # each archive's SHA-256. Archives are kept in toolchain\downloads. tools\build-otherm.ps1 runs it when needed.
 [CmdletBinding()]
 param([string]$Destination)
@@ -24,6 +24,13 @@ $packages = @(
         Uri = 'https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip'
         Sha256 = '07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65'
         Root = $null
+    },
+    [pscustomobject]@{
+        # Assembles dav1d's x86 code (HD movies, runtime/cmake/Dav1d.cmake).
+        Name = 'nasm'; File = 'nasm-2.16.03-win64.zip'
+        Uri = 'https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/nasm-2.16.03-win64.zip'
+        Sha256 = '3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6'
+        Root = 'nasm-2.16.03'
     }
 )
 
@@ -72,6 +79,10 @@ CMake 4.3.3
 Ninja 1.13.2
   https://github.com/ninja-build/ninja
   Apache License 2.0; see the installer license inventory.
+
+NASM 2.16.03
+  https://www.nasm.us/
+  BSD 2-Clause License; see LICENSE in the nasm directory.
 "@
 $license | Set-Content -LiteralPath (Join-Path $Destination 'README-LICENSES.txt') -Encoding UTF8
 Write-Host "Portable tools ready: $Destination"
