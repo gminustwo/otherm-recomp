@@ -65,6 +65,14 @@ Fog fog_uniform() {
   const int rangeCenter = static_cast<int>(rangeBase & 0x3ffu) - 342;
   const float screenSpaceCenter = rangeEnabled ? ((static_cast<float>(rangeCenter) / rangeWidth) * 2.0f) - 1.0f
                                                : 0.0f;
+  // The shader divides the fragment's x, in render-target pixels, by this width, so it is the viewport's width at the
+  // render scale (Dolphin: EFBToScaledX(2 * wd)). In EFB pixels the offset grew with the internal resolution: fog
+  // thickened from the screen's left edge to its right, nearly full at 8x (GitHub #24, "black fog in front of Samus").
+  const auto& logicalVp = g_gxState.logicalViewport;
+  const auto& renderVp = g_gxState.renderViewport;
+  if (logicalVp.width > 0.0f && renderVp.width > 0.0f) {
+    rangeWidth *= renderVp.width / logicalVp.width;
+  }
   fog.rangeBase = {screenSpaceCenter, rangeEnabled ? rangeWidth : 1.0f, 0.0f, 0.0f};
 
   std::array<float, 12> rangeK{};

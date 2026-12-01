@@ -3,7 +3,11 @@ include(FetchContent)
 # Don't build tests for third party dependencies
 set(BUILD_TESTING OFF CACHE INTERNAL "Build tests")
 set(SKIP_INSTALL_ALL ON)
-if (NOT DEFINED BUILD_SHARED_LIBS)
+if (ANDROID)
+  # An app's native library may only need Android's own libraries (and those packed beside it): libpng, zlib and the
+  # rest are built in, whatever BUILD_SHARED_LIBS says.
+  set(_USE_SHARED OFF)
+elseif (NOT DEFINED BUILD_SHARED_LIBS)
   set(_USE_SHARED ON)
 else ()
   set(_USE_SHARED OFF)
@@ -110,12 +114,24 @@ if (NOT TARGET xxhash)
   )
   set(XXHASH_BUILD_XXHSUM OFF CACHE INTERNAL "Build the xxhsum binary")
   # xxhash uses CMAKE_DEPENDENT_OPTION(BUILD_SHARED_LIBS ...) which writes
-  # a sticky CACHE INTERNAL entry on reconfigure. Undo it afterward.
+  # a sticky CACHE INTERNAL entry on reconfigure. Undo it afterward, but keep a
+  # value given on the command line (-DBUILD_SHARED_LIBS=OFF) in the cache: unset,
+  # the next automatic reconfigure saw no BUILD_SHARED_LIBS and built libpng shared.
   set(_aurora_xxhash_saved_bsl "${BUILD_SHARED_LIBS}")
+  if (DEFINED CACHE{BUILD_SHARED_LIBS})
+    set(_aurora_xxhash_cached_bsl ON)
+  else ()
+    set(_aurora_xxhash_cached_bsl OFF)
+  endif ()
   FetchContent_MakeAvailable(xxhash)
   unset(BUILD_SHARED_LIBS CACHE)
-  set(BUILD_SHARED_LIBS "${_aurora_xxhash_saved_bsl}")
+  if (_aurora_xxhash_cached_bsl)
+    set(BUILD_SHARED_LIBS "${_aurora_xxhash_saved_bsl}" CACHE BOOL "Build shared libraries")
+  else ()
+    set(BUILD_SHARED_LIBS "${_aurora_xxhash_saved_bsl}")
+  endif ()
   unset(_aurora_xxhash_saved_bsl)
+  unset(_aurora_xxhash_cached_bsl)
   if (NOT TARGET xxhash)
     message(FATAL_ERROR "Failed to make xxhash available")
   endif ()
