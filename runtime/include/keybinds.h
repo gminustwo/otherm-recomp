@@ -20,6 +20,7 @@ enum Action : int {
     kRun,       // 1
     kA,
     kB,         // lock on in first-person view (GitHub #27: without it the tutorial could not be finished)
+    kPoint,     // held: the remote points at the screen, aimed by the mouse (the right mouse button unless changed)
     kShake,
     kTiltLeft,
     kTiltRight,
@@ -45,10 +46,13 @@ bool Suppressed();
 // Puts the actions' keys and the save / load state keys back to the defaults.
 void ResetDefaults();
 
-// Save / load state on the keyboard: keys held together (Options > Controls, the keyboard column; Config.toml
-// [keyboard] save_state / load_state, the keys' SDL names joined by commas, "Left Ctrl,S"; "None" for none). F5 and
-// F9 unless changed. Once all of a combo's keys are held, Held() leaves them out until they are let go.
-enum Hotkey : int { kSaveState, kLoadState, kHotkeyCount };
+// Save / load state and fast-forward on the keyboard: keys held together (Options > Controls, the keyboard column;
+// Config.toml [keyboard] save_state / load_state / fast_forward, the keys' SDL names joined by commas, "Left Ctrl,S";
+// "None" for none). F5, F9 and F unless changed. Once all of a combo's keys are held, Held() leaves them out until they
+// are let go. The same order as VirtualRemote::PadHotkey.
+enum Hotkey : int { kSaveState, kLoadState, kFastForward, kHotkeyCount };
+// "Save state", "Load state", "Fast-forward".
+const char* HotkeyName(int hotkey);
 // "Left Ctrl + S", or "None".
 std::string HotkeyLabel(int hotkey);
 // Keys by SDL name, as held (no keys: none). False with `error` for one game key on its own or the other hotkey's
@@ -56,8 +60,17 @@ std::string HotkeyLabel(int hotkey);
 bool SetHotkey(int hotkey, const std::vector<std::string>& keyNames, std::string& error);
 // The hotkey a key going down completes (its other keys already held; the bigger combo if two), or -1.
 int HotkeyCompletedBy(int scancode);
-// Keys held now by SDL name, modifiers first (Escape, Backspace and Delete left out: they cancel or clear a capture).
+// All of the hotkey's keys held now, and no bigger combo of another hotkey held around them (false while a key is being
+// captured). Fast-forward is held this way rather than completed.
+bool HotkeyHeld(int hotkey);
+// Keys held now by SDL name, modifiers first, then mouse buttons (Escape, Backspace and Delete left out: they cancel or
+// clear a capture).
 std::vector<std::string> HeldKeyNames();
+// Mouse buttons (GitHub #31) bind like keys, anywhere a key does: "Left mouse button", "Middle mouse button", "Right
+// mouse button", "Mouse back button", "Mouse forward button", counted while the game's window has the mouse. Whether
+// SDL mouse button `button` (SDL_BUTTON_LEFT ...) is bound to an action or a hotkey: while the mouse points, the left
+// button is A and the middle one B only when they are not.
+bool MouseButtonBound(int button);
 // Key names joined for display: "Left Ctrl + S".
 std::string KeysLabel(const std::vector<std::string>& keyNames);
 

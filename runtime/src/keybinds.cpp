@@ -4,7 +4,9 @@
 #include "runtime_config.h"
 
 #include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_scancode.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <algorithm>
 #include <array>
@@ -15,6 +17,29 @@
 
 namespace Keybinds {
 namespace {
+
+// Mouse buttons (keybinds.h MouseButtonBound) take codes past SDL's scancodes: kMouseBase + SDL's button number (1 left,
+// 2 middle, 3 right, 4 back, 5 forward).
+constexpr int kMouseBase = SDL_SCANCODE_COUNT;
+constexpr int kMouseButtons = 5;
+constexpr int kStateCount = kMouseBase + kMouseButtons + 1;
+constexpr const char* kMouseNames[kMouseButtons + 1] = {"", "Left mouse button", "Middle mouse button",
+                                                        "Right mouse button", "Mouse back button", "Mouse forward button"};
+
+SDL_Scancode MouseCode(int button) { return static_cast<SDL_Scancode>(kMouseBase + button); }
+
+std::string CodeName(SDL_Scancode code) {
+    const int c = static_cast<int>(code);
+    if (c > kMouseBase && c <= kMouseBase + kMouseButtons) return kMouseNames[c - kMouseBase];
+    const char* name = c < kMouseBase ? SDL_GetScancodeName(code) : nullptr;
+    return name != nullptr ? name : "";
+}
+
+SDL_Scancode CodeFromName(const std::string& name) {
+    for (int b = 1; b <= kMouseButtons; ++b)
+        if (SDL_strcasecmp(name.c_str(), kMouseNames[b]) == 0) return MouseCode(b);
+    return SDL_GetScancodeFromName(name.c_str());
+}
 
 struct Default {
     const char* key;   // Config.toml [keyboard] key
@@ -32,6 +57,7 @@ const std::array<Default, kActionCount>& Defaults() {
         {"run", "Fire / Bomb (1)", {SDL_SCANCODE_Z, SDL_SCANCODE_LSHIFT}},
         {"a", "Morph Ball (A)", {SDL_SCANCODE_A}},
         {"b", "Lock on (B)", {SDL_SCANCODE_B}},
+        {"point", "First-person view (point)", {MouseCode(SDL_BUTTON_RIGHT)}},
         {"shake", "Shake", {SDL_SCANCODE_C, SDL_SCANCODE_LCTRL}},
         {"tilt_left", "Tilt Left", {SDL_SCANCODE_Q}},
         {"tilt_right", "Tilt Right", {SDL_SCANCODE_E}},
@@ -45,8 +71,10 @@ std::mutex g_mutex;
 bool g_loaded = false;
 std::array<std::vector<SDL_Scancode>, kActionCount> g_codes;
 // Save / load state combos (Hotkey), and the keys of one completed, kept from Held() until each is let go.
-constexpr const char* kHotkeyKeys[kHotkeyCount] = {"save_state", "load_state"};
-const std::array<std::vector<SDL_Scancode>, kHotkeyCount> kHotkeyDefaults = {{{SDL_SCANCODE_F5}, {SDL_SCANCODE_F9}}};
+constexpr const char* kHotkeyKeys[kHotkeyCount] = {"save_state", "load_state", "fast_forward"};
+constexpr const char* kHotkeyNames[kHotkeyCount] = {"Save state", "Load state", "Fast-forward"};
+const std::array<std::vector<SDL_Scancode>, kHotkeyCount> kHotkeyDefaults = {
+    {{SDL_SCANCODE_F5}, {SDL_SCANCODE_F9}, {SDL_SCANCODE_F}}};
 std::array<std::vector<SDL_Scancode>, kHotkeyCount> g_hotkeys;
 std::vector<SDL_Scancode> g_hotkeyHeld;
 int g_capturing = -1;
@@ -68,7 +96,7 @@ const std::vector<KeyStep>& KeyScript() {
             const size_t c2 = item.rfind(':');
             const size_t c1 = c2 == std::string::npos || c2 == 0 ? std::string::npos : item.rfind(':', c2 - 1);
             if (c1 == std::string::npos) continue;
-            const SDL_Scancode code = SDL_GetScancodeFromName(item.substr(0, c1).c_str());
+            const SDL_Scancode code = CodeFromName(item.substr(0, c1));
             if (code == SDL_SCANCODE_UNKNOWN) continue;
             out.push_back({code, static_cast<uint32_t>(std::strtoul(item.c_str() + c1 + 1, nullptr, 10)),
                            static_cast<uint32_t>(std::strtoul(item.c_str() + c2 + 1, nullptr, 10))});
@@ -78,17 +106,22 @@ const std::vector<KeyStep>& KeyScript() {
     return steps;
 }
 
-// SDL's keyboard state, with the scripted keys held (tests).
+// SDL's keyboard state, then the mouse's buttons (kMouseBase on), with the scripted keys held (tests).
 const bool* KeyboardState(int* count) {
-    const bool* sdl = SDL_GetKeyboardState(count);
-    if (KeyScript().empty()) return sdl;
-    static std::array<bool, SDL_SCANCODE_COUNT> merged;
+    int sdlCount = 0;
+    const bool* sdl = SDL_GetKeyboardState(&sdlCount);
+    static std::array<bool, kStateCount> merged;
     merged.fill(false);
-    for (int i = 0; sdl != nullptr && i < *count && i < SDL_SCANCODE_COUNT; ++i) merged[i] = sdl[i];
-    const uint32_t frame = VI_HLE_PresentedFrames();
-    for (const KeyStep& step : KeyScript())
-        if (frame >= step.from && frame < step.to) merged[step.code] = true;
-    *count = SDL_SCANCODE_COUNT;
+    for (int i = 0; sdl != nullptr && i < sdlCount && i < kMouseBase; ++i) merged[i] = sdl[i];
+    // Only while the game's window has the mouse: a click elsewhere is not the game's.
+    const SDL_MouseButtonFlags buttons = SDL_GetMouseFocus() != nullptr ? SDL_GetMouseState(nullptr, nullptr) : 0;
+    for (int b = 1; b <= kMouseButtons; ++b) merged[kMouseBase + b] = (buttons & SDL_BUTTON_MASK(b)) != 0;
+    if (!KeyScript().empty()) {
+        const uint32_t frame = VI_HLE_PresentedFrames();
+        for (const KeyStep& step : KeyScript())
+            if (frame >= step.from && frame < step.to && step.code < kStateCount) merged[step.code] = true;
+    }
+    *count = kStateCount;
     return merged.data();
 }
 
@@ -100,7 +133,7 @@ std::vector<SDL_Scancode> Parse(const std::string& text) {
         const std::string name = RuntimeConfigFile::Trim(
             std::string_view(text).substr(start, comma == std::string::npos ? std::string::npos : comma - start));
         if (!name.empty()) {
-            const SDL_Scancode code = SDL_GetScancodeFromName(name.c_str());
+            const SDL_Scancode code = CodeFromName(name);
             if (code != SDL_SCANCODE_UNKNOWN) {
                 codes.push_back(code);
             }
@@ -119,7 +152,7 @@ std::string Format(const std::vector<SDL_Scancode>& codes, const char* separator
         if (!text.empty()) {
             text += separator;
         }
-        text += SDL_GetScancodeName(code);
+        text += CodeName(code);
     }
     return text;
 }
@@ -287,7 +320,7 @@ bool SetHotkey(int hotkey, const std::vector<std::string>& keyNames, std::string
     if (hotkey < 0 || hotkey >= kHotkeyCount) return false;
     std::vector<SDL_Scancode> codes;
     for (const std::string& name : keyNames) {
-        const SDL_Scancode code = SDL_GetScancodeFromName(name.c_str());
+        const SDL_Scancode code = CodeFromName(name);
         if (code != SDL_SCANCODE_UNKNOWN && std::find(codes.begin(), codes.end(), code) == codes.end()) codes.push_back(code);
     }
     const auto sorted = [](std::vector<SDL_Scancode> c) {
@@ -300,16 +333,17 @@ bool SetHotkey(int hotkey, const std::vector<std::string>& keyNames, std::string
         // On its own, a key the game uses would stop doing that (the combo keeps it from the game).
         for (int i = 0; i < kActionCount; ++i) {
             if (std::find(g_codes[i].begin(), g_codes[i].end(), codes[0]) != g_codes[i].end()) {
-                error = std::string(SDL_GetScancodeName(codes[0])) + " is " + Defaults()[i].name +
+                error = CodeName(codes[0]) + " is " + Defaults()[i].name +
                         " in the game: hold it together with another key.";
                 return false;
             }
         }
     }
-    const int other = hotkey == kSaveState ? kLoadState : kSaveState;
-    if (!codes.empty() && sorted(codes) == sorted(g_hotkeys[other])) {
-        error = std::string("Those keys are already ") + (other == kSaveState ? "Save state" : "Load state") + "'s.";
-        return false;
+    for (int other = 0; other < kHotkeyCount; ++other) {
+        if (other != hotkey && !codes.empty() && sorted(codes) == sorted(g_hotkeys[other])) {
+            error = std::string("Those keys are already ") + kHotkeyNames[other] + "'s.";
+            return false;
+        }
     }
     g_hotkeys[hotkey] = codes;
     SaveHotkeyLocked(hotkey);
@@ -332,6 +366,28 @@ int HotkeyCompletedBy(int scancode) {
     return found;
 }
 
+bool HotkeyHeld(int hotkey) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    LoadLocked();
+    if (hotkey < 0 || hotkey >= kHotkeyCount || g_capturing >= 0 || g_suppress) return false;
+    int count = 0;
+    const bool* keys = KeyboardState(&count);
+    const auto held = [&](const std::vector<SDL_Scancode>& combo) {
+        return !combo.empty() && std::all_of(combo.begin(), combo.end(), [&](SDL_Scancode c) { return KeyDown(keys, count, c); });
+    };
+    const auto& mine = g_hotkeys[hotkey];
+    if (!held(mine)) return false;
+    for (int h = 0; h < kHotkeyCount; ++h) {
+        const auto& other = g_hotkeys[h];
+        if (h == hotkey || other.size() <= mine.size() || !held(other)) continue;
+        if (std::all_of(mine.begin(), mine.end(), [&](SDL_Scancode c) { return std::find(other.begin(), other.end(), c) != other.end(); }))
+            return false;  // Left Ctrl + F for another hotkey, F for this one: the bigger combo wins
+    }
+    return true;
+}
+
+const char* HotkeyName(int hotkey) { return hotkey >= 0 && hotkey < kHotkeyCount ? kHotkeyNames[hotkey] : ""; }
+
 std::vector<std::string> HeldKeyNames() {
     int count = 0;
     const bool* keys = KeyboardState(&count);
@@ -340,12 +396,13 @@ std::vector<std::string> HeldKeyNames() {
         if (!KeyDown(keys, count, static_cast<SDL_Scancode>(i)) || i == SDL_SCANCODE_ESCAPE || i == SDL_SCANCODE_BACKSPACE ||
             i == SDL_SCANCODE_DELETE)
             return;
-        const char* name = SDL_GetScancodeName(static_cast<SDL_Scancode>(i));
-        if (name != nullptr && *name != '\0') names.push_back(name);
+        const std::string name = CodeName(static_cast<SDL_Scancode>(i));
+        if (!name.empty()) names.push_back(name);
     };
     for (int i = SDL_SCANCODE_LCTRL; i <= SDL_SCANCODE_RGUI; ++i) add(i);  // modifiers first: "Left Ctrl + S"
-    for (int i = 1; i < std::min(count, static_cast<int>(SDL_SCANCODE_COUNT)); ++i)
+    for (int i = 1; i < std::min(count, kMouseBase); ++i)
         if (i < SDL_SCANCODE_LCTRL || i > SDL_SCANCODE_RGUI) add(i);
+    for (int b = 1; b <= kMouseButtons; ++b) add(kMouseBase + b);  // then the mouse: "Left Shift + Mouse back button"
     return names;
 }
 
@@ -361,6 +418,7 @@ namespace Keybinds {
 std::vector<std::pair<int, bool>> ScriptedKeyEvents(uint32_t frame) {
     std::vector<std::pair<int, bool>> out;
     for (const KeyStep& step : KeyScript()) {
+        if (step.code >= kMouseBase) continue;
         if (frame == step.from) out.push_back({static_cast<int>(step.code), true});
         if (frame == step.to) out.push_back({static_cast<int>(step.code), false});
     }
@@ -368,4 +426,14 @@ std::vector<std::pair<int, bool>> ScriptedKeyEvents(uint32_t frame) {
 }
 
 bool Scripted() { return !KeyScript().empty(); }
+
+bool MouseButtonBound(int button) {
+    const SDL_Scancode code = MouseCode(button);
+    const auto has = [code](const std::vector<SDL_Scancode>& codes) {
+        return std::find(codes.begin(), codes.end(), code) != codes.end();
+    };
+    std::lock_guard<std::mutex> lock(g_mutex);
+    LoadLocked();
+    return std::any_of(g_codes.begin(), g_codes.end(), has) || std::any_of(g_hotkeys.begin(), g_hotkeys.end(), has);
+}
 } // namespace Keybinds

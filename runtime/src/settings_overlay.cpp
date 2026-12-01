@@ -1026,7 +1026,7 @@ bool CompletesHotkeyChord(const char* input) {
                 return name == input || std::find(held.begin(), held.end(), name) != held.end();
             })) {
             RT_LOGF(RT_TAG_RUNTIME, "[hotkey] %s belongs to the %s chord here: its own action is left out\n", input,
-                    h == 0 ? "save state" : "load state");
+                    VirtualRemote::HotkeyName(static_cast<VirtualRemote::PadHotkey>(h)));
             return true;
         }
     }
@@ -1056,7 +1056,8 @@ void HandleEvents(const AuroraEvent* events) noexcept {
         // unless changed). A combo fires as its last key goes down, and that key does nothing else then.
         if (!keysTaken && Keybinds::Capturing() < 0 && ev->sdl.type == SDL_EVENT_KEY_DOWN && !ev->sdl.key.repeat) {
             const int hotkey = Keybinds::HotkeyCompletedBy(ev->sdl.key.scancode);
-            if (hotkey >= 0) {
+            // Fast-forward's combo is held, not fired (PollFastForward).
+            if (hotkey == Keybinds::kSaveState || hotkey == Keybinds::kLoadState) {
                 RT_LOGF(RT_TAG_RUNTIME, "[hotkey] keyboard %s: %s\n", Keybinds::HotkeyLabel(hotkey).c_str(),
                         hotkey == Keybinds::kSaveState ? "save state" : "load state");
                 if (hotkey == Keybinds::kSaveState) StandaloneState::RequestSave();
@@ -1079,12 +1080,6 @@ void HandleEvents(const AuroraEvent* events) noexcept {
             RequestOptionsToggle();
             ApplyInputBlockState();
         }
-        // Fast-forward: F on the keyboard, a right stick click on a controller; the Guide button opens Options.
-        if (!keysTaken && ev->sdl.type == SDL_EVENT_KEY_DOWN && ev->sdl.key.scancode == SDL_SCANCODE_F) {
-            if (!ev->sdl.key.repeat) g_ffToggled = !g_ffToggled.load();
-            g_ffKeyHeld = true;
-        }
-        if (ev->sdl.type == SDL_EVENT_KEY_UP && ev->sdl.key.scancode == SDL_SCANCODE_F) g_ffKeyHeld = false;
         // Other M: skip the movie or in-engine cutscene that is playing (hle/otherm_cutscene.cpp; an in-engine one through
         // the game's own skip, as − does): Backspace, a controller's left shoulder button (neither is bound in the
         // Metroid.ini profile), its A, or its Start let go without Back (Start + Back is HOME, the Options). The game
@@ -1129,11 +1124,8 @@ void HandleEvents(const AuroraEvent* events) noexcept {
         }
         if (ev->sdl.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev->sdl.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
             const bool down = ev->sdl.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
-            if (ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
-                const bool chord = down && CompletesHotkeyChord("Thumb R");
-                if (down && !chord) g_ffToggled = !g_ffToggled.load();
-                g_ffPadHeld = down && !chord;
-            } else if (down && ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
+            // The Guide button opens Options (fast-forward: PollFastForward).
+            if (down && ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
                 RequestOptionsToggle();
             } else if (down && ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_TOUCHPAD &&
                        RuntimeConfigFile::TouchpadOptions(true)) {
@@ -1249,6 +1241,26 @@ void SetFrameInterpolationMode(int mode) {
     if (aurora_get_display_mode() == AURORA_DISPLAY_MODE_EXCLUSIVE) aurora_set_display_mode(AURORA_DISPLAY_MODE_EXCLUSIVE);
 }
 
+// Fast-forward (GitHub #32: Options > Controls > Fast-forward, F and the right stick click unless changed, or none):
+// held while its keys or buttons are, or switched on and off by them (Options > Game > Fast-forward button). Not while
+// Options, the start screen or a capture there is up. After PollStateHotkeys, which reads the controller's chords.
+void PollFastForward() {
+    static bool s_keysWere = false, s_padWere = false;
+    const bool blocked = g_optOpen || StartupScreenVisible() || g_rebind.active || g_optChordCapture >= 0;
+    const bool keys = !blocked && Keybinds::HotkeyHeld(Keybinds::kFastForward);
+    const bool pad = !blocked && VirtualRemote::FastForwardHeld();
+    if (keys && !s_keysWere) g_ffToggled = !g_ffToggled.load();
+    if (pad && !s_padWere) g_ffToggled = !g_ffToggled.load();
+    if (keys != s_keysWere || pad != s_padWere)
+        RT_LOGF(RT_TAG_RUNTIME, "[input] fast-forward %s: keys %s, controller %s\n",
+                (keys || pad) ? "pressed" : "let go", Keybinds::HotkeyLabel(Keybinds::kFastForward).c_str(),
+                VirtualRemote::HotkeyLabel(VirtualRemote::PadHotkey::FastForward).c_str());
+    s_keysWere = keys;
+    s_padWere = pad;
+    g_ffKeyHeld = keys;
+    g_ffPadHeld = pad;
+}
+
 void UpdateGameSpeed() {
     uint32_t speed = 1;
     g_ffOn = false;
@@ -1300,12 +1312,12 @@ std::string ChordLabel(const std::vector<std::string>& held) {
     return g_optChordKeys ? Keybinds::KeysLabel(held) : VirtualRemote::PadInputsLabel(held);
 }
 
-// The keyboard column's combo: a key the port uses on its own (Options, fullscreen, fast-forward, mute) is refused
-// alone, as Keybinds refuses the game's keys.
+// The keyboard column's combo: a key the port uses on its own (Options, fullscreen, mute) is refused alone, as Keybinds
+// refuses the game's keys and another hotkey's combo.
 bool SetKeyChord(int hotkey, const std::vector<std::string>& keys, std::string& error) {
     if (keys.size() == 1) {
         const SDL_Scancode code = SDL_GetScancodeFromName(keys[0].c_str());
-        if (code == SDL_SCANCODE_F1 || code == SDL_SCANCODE_F11 || code == SDL_SCANCODE_F ||
+        if (code == SDL_SCANCODE_F1 || code == SDL_SCANCODE_F11 ||
             (g_muteHotkey != PAD_KEY_INVALID && code == g_muteHotkey)) {
             error = keys[0] + " already does something here: hold it together with another key.";
             return false;
@@ -1321,7 +1333,7 @@ void BeginChordCapture(int hotkey, bool keys) {
     g_optChordHeld.clear();
     g_optChordCounting = false;
     g_optChordDeadline = Clock::now() + std::chrono::seconds(10);
-    RT_LOGF(RT_TAG_RUNTIME, "options: %s %s capture (%zu held at the start)\n", hotkey == 0 ? "save state" : "load state",
+    RT_LOGF(RT_TAG_RUNTIME, "options: %s %s capture (%zu held at the start)\n", Keybinds::HotkeyName(hotkey),
             keys ? "keyboard" : "controller", g_optChordIgnored.size());
 }
 
@@ -1339,7 +1351,7 @@ int ChordSecondsLeft() {
                       static_cast<int>(kChordHold.count()));
 }
 
-const char* HotkeyName(int hotkey) { return hotkey == 0 ? "Save state" : "Load state"; }
+const char* HotkeyName(int hotkey) { return Keybinds::HotkeyName(hotkey); }
 
 void PollChordCapture() {
     const int hotkey = g_optChordCapture;
@@ -1755,7 +1767,8 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back({"Fast-forward button", g_ffToggleMode ? "Press to toggle" : "Hold", [](int) {
             g_ffToggleMode = !g_ffToggleMode;
             RuntimeConfigFile::SetFastForwardToggle(g_ffToggleMode);
-        }, "Keyboard: F.  Controller: click the right stick."});
+        }, "Keyboard: " + Keybinds::HotkeyLabel(Keybinds::kFastForward) + ".  Controller: " +
+               VirtualRemote::HotkeyLabel(VirtualRemote::PadHotkey::FastForward) + ". Options > Controls changes them."});
         if (!Updater::Current().empty() && Updater::FromLauncher()) {
             rows.push_back({"Update", Updater::Current(), {}, "RecompLauncher keeps the game up to date."});
         } else if (!Updater::Current().empty()) {
@@ -2251,8 +2264,9 @@ std::vector<OptRow> OptionsRows(int tab) {
         const auto fixed = [](std::string text) { return OptCell{std::move(text), {}}; };
         const std::string pickHelp = !g_controlsStatus.empty() ? g_controlsStatus
                                      : g_optPadBindControl >= 0 || keyCapture >= 0
-                                         ? std::string("Press the new button or key. Escape keeps the old one.")
-                                         : std::string("Pick a controller or keyboard cell (left / right), then press the new button or key.");
+                                         ? std::string("Press the new button, key or mouse button. Escape keeps the old one.")
+                                         : std::string("Pick a controller or keyboard cell (left / right), then press the new "
+                                                       "button, key or mouse button.");
         const auto table = [&rows, &pickHelp](std::string label, OptCell pad, OptCell key, std::string help = {}) {
             OptRow row{std::move(label), "", {}, help.empty() ? pickHelp : std::move(help)};
             row.cells = {std::move(pad), std::move(key)};
@@ -2268,10 +2282,19 @@ std::vector<OptRow> OptionsRows(int tab) {
         table("Morph Ball / Missile (A)", padCell(PadControl::A), keyCell(Keybinds::kA));
         table("Lock on (B)", padCell(PadControl::B), keyCell(Keybinds::kB),
               RuntimeConfigFile::MousePointer(true)
-                  ? "Locks on in first-person view. With the mouse: the middle button, while the right one points."
+                  ? "Locks on in first-person view. With the mouse: the middle button while pointing, unless it has "
+                    "another job in this column."
                   : std::string());
-        table("First-person view (point)", padCell(PadControl::Point),
-              fixed(RuntimeConfigFile::MousePointer(true) ? "Right mouse button" : "None"));
+        if (RuntimeConfigFile::MousePointer(true)) {
+            table("First-person view (point)", padCell(PadControl::Point), keyCell(Keybinds::kPoint),
+                  keyCapture < 0 && g_optPadBindControl < 0 && g_controlsStatus.empty()
+                      ? "Held, the remote points at the screen and the mouse aims; then the left mouse button is A and "
+                        "the middle one B, unless they have other jobs in this column."
+                      : std::string());
+        } else {
+            table("First-person view (point)", padCell(PadControl::Point), fixed("None"),
+                  "The mouse aims only with Mouse aims the Wii pointer on (below).");
+        }
         table("Concentrate (remote upright)", padCell(PadControl::Upright), fixed("None"),
               "Hold it with A (" + VirtualRemote::PadLabel(PadControl::A) + ") to refill missiles, and energy when it runs low.");
         table("Pause (+)", padCell(PadControl::Plus), keyCell(Keybinds::kPlus));
@@ -2280,10 +2303,10 @@ std::vector<OptRow> OptionsRows(int tab) {
         table("Tilt left", fixed("None"), keyCell(Keybinds::kTiltLeft));
         table("Tilt right", fixed("None"), keyCell(Keybinds::kTiltRight));
         table("Options", fixed(padName("View + Menu", "Create + Options", "- and +")), fixed("F1"));
-        table("Fast-forward", fixed(padName("RS (click)", "R3", "RS (click)")), fixed("F"));
         table("Skip a cutscene", fixed(padName("Start, A or LB", "Options, Cross or L1", "+, B or L")), fixed("Backspace"));
-        // Save / load state: in either column, whatever is held when a count of 5 ends (PollChordCapture;
-        // DrawOptionsMenu counts it down). Controller: a chord (VirtualRemote::PadHotkey); keyboard: keys (Keybinds).
+        // Save / load state and fast-forward: in either column, whatever is held when a count of 5 ends
+        // (PollChordCapture; DrawOptionsMenu counts it down). Controller: a chord (VirtualRemote::PadHotkey); keyboard:
+        // keys (Keybinds). Backspace or Delete during the count sets none.
         const auto chordCell = [](PadHotkey hotkey, bool keys) {
             const int index = static_cast<int>(hotkey);
             std::string text = keys ? Keybinds::HotkeyLabel(index) : VirtualRemote::HotkeyLabel(hotkey);
@@ -2301,7 +2324,8 @@ std::vector<OptRow> OptionsRows(int tab) {
                 ? std::string(g_optChordKeys ? "Hold the keys" : "Hold the buttons") +
                       " together: whatever is held when the count of 5 ends is the shortcut."
                 : "Pick a cell, then hold the buttons or keys together for 5 seconds (e.g. " +
-                      padName("View + RB", "Create + R1", "- + R") + ", or Left Ctrl + S).";
+                      padName("View + RB", "Create + R1", "- + R") + ", or Left Ctrl + S). Backspace sets none.";
+        table("Fast-forward", chordCell(PadHotkey::FastForward, false), chordCell(PadHotkey::FastForward, true), chordHelp);
         table("Save state", chordCell(PadHotkey::SaveState, false), chordCell(PadHotkey::SaveState, true), chordHelp);
         table("Load state", chordCell(PadHotkey::LoadState, false), chordCell(PadHotkey::LoadState, true), chordHelp);
 
@@ -2332,7 +2356,8 @@ std::vector<OptRow> OptionsRows(int tab) {
         rows.push_back(std::move(aim));
         rows.push_back({"Mouse aims the Wii pointer", OnOff(RuntimeConfigFile::MousePointer(true)), [](int) {
             RuntimeConfigFile::SetMousePointer(!RuntimeConfigFile::MousePointer(true));
-        }, "Hold the right mouse button to point at the screen; a left click is A."});
+        }, "Hold " + Keybinds::KeyLabel(Keybinds::kPoint) + " (First-person view, above) to point at the screen with the "
+           "mouse; a left click is then A."});
         rows.push_back({"Touchpad opens Options", OnOff(RuntimeConfigFile::TouchpadOptions(true)), [](int) {
             const bool on = !RuntimeConfigFile::TouchpadOptions(true);
             RuntimeConfigFile::SetTouchpadOptions(on);
@@ -2343,7 +2368,8 @@ std::vector<OptRow> OptionsRows(int tab) {
             if (d != 0) return;
             std::string error;
             g_controlsStatus = VirtualRemote::ResetPadBindings(error) ? std::string("Controller buttons back to the defaults.") : error;
-        }, "Puts the controller's buttons in the table back to the defaults (none for save / load state)."});
+        }, "Puts the controller's buttons in the table back to the defaults (none for save / load state, the right stick "
+           "click for fast-forward)."});
         rows.push_back({"Keyboard: default keys", "", [](int d) { if (d == 0) Keybinds::ResetDefaults(); },
                         "Puts the keyboard's keys in the table back to the defaults."});
         // The controller is read through the Dolphin-style profile beside the game (virtual_remote.cpp ProfileIntent).
@@ -3198,8 +3224,9 @@ void DrawOptionsMenu() {
         const float pw = 260.0f;
         Panel(list, S(-pw, 96), S(pw, -96), 18.0f * k, IM_COL32(14, 22, 40, 255), IM_COL32(6, 10, 22, 255), kCyan, 1.8f * k);
         list->AddRectFilled(S(-pw + 10, 88), S(pw - 10, 82), Alpha(kCyan, 160));
-        const std::string title = std::string(g_optChordCapture == 0 ? "SAVE STATE" : "LOAD STATE") +
-                                  (g_optChordKeys ? "  -  KEYBOARD" : "  -  CONTROLLER");
+        std::string title = Keybinds::HotkeyName(g_optChordCapture);
+        std::transform(title.begin(), title.end(), title.begin(), [](unsigned char c) { return char(std::toupper(c)); });
+        title += g_optChordKeys ? "  -  KEYBOARD" : "  -  CONTROLLER";
         Txt(title, 0, 62, Fit(title, 22.0f, 2 * pw - 40.0f, 4.0f), kText, 0.5f, 4.0f, IM_COL32(80, 220, 255, 60));
         if (g_optChordCounting) {
             const std::string held = ChordLabel(g_optChordHeld);
@@ -3266,7 +3293,7 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
     sample.hold &= ~g_optSuppress;
 }
 
-// Tests: OTHERM_TEST_PAD_EVENTS="<frame>:<lb|rb|a|start|tp|q|e|f1|f+|f-|dc>,..." posts a controller button or a key press (down,
+// Tests: OTHERM_TEST_PAD_EVENTS="<frame>:<lb|rb|a|start|tp|q|e|f1|dc>,..." posts a controller button or a key press (down,
 // then up) at that presented frame, for the Options page buttons. Posted, because SDL drops a background window's
 // controller events (run-otherm.ps1 keeps the test window in the background), so a virtual pad would not get through.
 void PostTestEvents() {
@@ -3374,16 +3401,6 @@ void PostTestEvents() {
 #endif
             continue;
         }
-        // "f+" / "f-": the fast-forward key only pressed / only let go (it is held in between).
-        if (press.what == "f+" || press.what == "f-") {
-            SDL_Event event{};
-            event.type = press.what == "f+" ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
-            event.key.scancode = SDL_SCANCODE_F;
-            event.key.down = press.what == "f+";
-            SDL_PushEvent(&event);
-            RT_LOGF(RT_TAG_RUNTIME, "test: posted %s at frame %u\n", press.what.c_str(), press.frame);
-            continue;
-        }
         for (const bool down : {true, false}) {
             SDL_Event event{};
             if (press.what == "lb" || press.what == "rb" || press.what == "a" || press.what == "start" || press.what == "tp") {
@@ -3472,6 +3489,7 @@ void Draw() noexcept {
         if (std::strstr(testOptions, "quit") != nullptr) g_optPrompt = OptPrompt{"QUIT TO DESKTOP?", "QUIT", "", {}};
     }
     PollStateHotkeys();
+    PollFastForward();
     if (g_optOpen) HandleOptionsInput();
     UpdateGameSpeed();
     DrawFpsOverlay();

@@ -87,20 +87,25 @@ std::vector<std::string> HeldPadInputs();
 // Inputs as the pad in use labels them, joined: "View + RB".
 std::string PadInputsLabel(const std::vector<std::string>& inputs);
 
-// Options > Controls, the Save state and Load state rows: a chord of gamepad inputs held together (Config.toml
-// [controller] expr_save_state / expr_load_state, written as a Dolphin expression: "`Back` & `Shoulder R`").
-enum class PadHotkey : int { SaveState, LoadState, Count };
+// Options > Controls, the Save state, Load state and Fast-forward rows: a chord of gamepad inputs held together
+// (Config.toml [controller] expr_save_state / expr_load_state / expr_fast_forward, written as a Dolphin expression:
+// "`Back` & `Shoulder R`"). Save and load state have none unless set; fast-forward is the right stick click (GitHub #32).
+enum class PadHotkey : int { SaveState, LoadState, FastForward, Count };
+// "Save state", "Load state", "Fast-forward".
+const char* HotkeyName(PadHotkey hotkey);
 std::vector<std::string> HotkeyInputs(PadHotkey hotkey);
 // The chord as the pad in use labels it, "None" when there is none.
 std::string HotkeyLabel(PadHotkey hotkey);
 // Sets the chord (no inputs: none). False with `error` for one that cannot work: one game button on its own, the
 // Options chord (HOME), or the other hotkey's chord.
 bool SetHotkey(PadHotkey hotkey, const std::vector<std::string>& inputs, std::string& error);
-// Once a frame: the hotkey whose chord has just been completed (every input held, the last one just now), else
-// Count. `allowed` false (Options is up) only keeps count, so a chord still held when Options closes does not fire.
+// Once a frame: the save / load state hotkey whose chord has just been completed (every input held, the last one just
+// now), else Count. `allowed` false (Options is up) only keeps count, so a chord still held when Options closes does not fire.
 // A completed chord's inputs stay away from the game until each is let go (ProfileIntent), so View + RB does not
 // also press - .
 PadHotkey PollHotkeys(bool allowed);
+// Whether the fast-forward chord was held at the last PollHotkeys (every input, and no bigger chord around it).
+bool FastForwardHeld();
 
 // Rumble (hle/input/wpad.cpp WPADControlMotor): the game switches the Wii Remote's motor on and off; while it is on,
 // player 1's gamepads (or the real Wii Remote on that channel) rumble at `percent` of a middling strength (0-200).

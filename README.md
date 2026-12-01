@@ -33,8 +33,9 @@ them in place.
   cutscenes end through the game's own skip, the one it offers after you have seen a cutscene, so the game carries
   on exactly as after watching it. Options > Game > Skip cutscenes: **Any** (the default) or **Seen ones** (the
   game's own rule).
-- **Fast-forward** (hold F or click the right stick; 2x to 8x or Max in Options > Game): the whole game speeds up
-  together, movies, cutscenes, sound and timers alike, as in Dolphin. When the PC can't reach the chosen speed,
+- **Fast-forward** (hold F or click the right stick, or other keys and buttons or none in Options > Controls; 2x to 8x
+  or Max in Options > Game): the whole game speeds up together, movies, cutscenes, sound and timers alike, as in
+  Dolphin. When the PC can't reach the chosen speed,
   everything slows down together instead of the sound running ahead of the picture.
 - **Languages**: Options > Game sets each on its own. **Voices**: English or Japanese (the USA disc carries both voice
   casts). **Text language** (over the game's own Language option) and **Subtitles** (Off, or a language of their
@@ -209,7 +210,8 @@ the view turns.
 On the keyboard the arrow keys move, X or Space is 2, Z or Left Shift is 1, A is A, B is B (lock on), C or Left Ctrl
 shakes, Q and E tilt, Enter or Esc is + and - or Tab is -; Options > Controls changes them. With the mouse (Options >
 Controls > Mouse aims the Wii pointer, on by default), hold the right button to point at the screen (first-person
-view); the left button is then A and the middle button B.
+view); the left button is then A and the middle button B. Every cell of the keyboard column also takes a mouse button,
+the side buttons included, so the pointing button, fast-forward or any of the game's buttons can be on the mouse.
 
 ## Reporting a problem
 

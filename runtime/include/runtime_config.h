@@ -1008,6 +1008,11 @@ inline std::string ControllerExpression(const std::string& key) {
     return it == Get().controllerExpressions.end() ? std::string() : it->second;
 }
 
+// Whether Config.toml [controller] has the key at all (an empty expression is none, an absent one the default).
+inline bool HasControllerExpression(const std::string& key) {
+    return Get().controllerExpressions.count(key) != 0;
+}
+
 inline bool SetControllerExpression(const std::string& key, const std::string& value) {
     Mutable().controllerExpressions[key] = value;
     return WriteSetting("controller", key, FormatString(value));
