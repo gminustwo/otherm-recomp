@@ -201,6 +201,11 @@ in). With an Xbox-style pad, or the Steam Deck's own controls:
 In the game's menus X and B swap, so B goes back. Any Dolphin Wii Remote profile works the same way: put it next to
 the game as `Metroid.ini`, or point `OTHERM_WIIMOTE_PROFILE` at it.
 
+On the keyboard the arrow keys move, X or Space is 2, Z or Left Shift is 1, A is A, B is B (lock on), C or Left Ctrl
+shakes, Q and E tilt, Enter or Esc is + and - or Tab is -; Options > Controls changes them. With the mouse (Options >
+Controls > Mouse aims the Wii pointer, on by default), hold the right button to point at the screen (first-person
+view); the left button is then A and the middle button B.
+
 ## Reporting a problem
 
 Open an issue on the [Issues](https://github.com/gminustwo/otherm-recomp/issues/new/choose) page and pick **Bug

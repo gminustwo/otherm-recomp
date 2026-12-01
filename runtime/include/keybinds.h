@@ -19,6 +19,7 @@ enum Action : int {
     kJump,      // 2
     kRun,       // 1
     kA,
+    kB,         // lock on in first-person view (GitHub #27: without it the tutorial could not be finished)
     kShake,
     kTiltLeft,
     kTiltRight,
@@ -64,5 +65,7 @@ std::string KeysLabel(const std::vector<std::string>& keyNames);
 // as OTHERM_PAD_SCRIPT holds pad inputs (a background test window gets no keyboard). This reads them as held; the
 // key presses and releases due at `frame` (scancode, down) are for settings_overlay to post as SDL events.
 std::vector<std::pair<int, bool>> ScriptedKeyEvents(uint32_t frame);
+// Whether OTHERM_KEY_SCRIPT holds keys: the game's buttons then take the keyboard without the window's focus.
+bool Scripted();
 
 } // namespace Keybinds

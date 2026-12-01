@@ -43,6 +43,7 @@ namespace VirtualRemote {
 namespace {
 
 using WiimoteProfile::kWpadA;
+using WiimoteProfile::kWpadB;
 using WiimoteProfile::kWpadDown;
 using WiimoteProfile::kWpadLeft;
 using WiimoteProfile::kWpadMinus;
@@ -212,7 +213,7 @@ void LoadProfileLocked() {
 // The built-in layout for port 1, used while no port has aurora's keyboard switched on.
 Intent KeyboardIntent() {
     Intent intent;
-    if (SDL_GetKeyboardFocus() == nullptr) {
+    if (SDL_GetKeyboardFocus() == nullptr && !Keybinds::Scripted()) {  // a key script (tests) runs without focus
         return intent;
     }
     // The keys come from the game's Keybinds tab (Config.toml [keyboard]); none count while one
@@ -228,6 +229,7 @@ Intent KeyboardIntent() {
     if (Held(kJump)) intent.buttons |= kWpadTwo;
     if (Held(kRun)) intent.buttons |= kWpadOne;
     if (Held(Keybinds::kA)) intent.buttons |= kWpadA;
+    if (Held(Keybinds::kB)) intent.buttons |= kWpadB;
     if (Held(kPlus)) intent.buttons |= kWpadPlus;
     if (Held(kMinus)) intent.buttons |= kWpadMinus;
     intent.shake = Held(kShake);
@@ -1386,7 +1388,8 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         merge(s_profile);
         merge(ScriptIntent());  // after the profile: a scripted Point overrides its resting attitude
         merge(TouchIntent());
-        // Right mouse button held: the remote points at the screen, aimed by the mouse; left click is A.
+        // Right mouse button held: the remote points at the screen, aimed by the mouse; left click is A, the middle
+        // button B (lock on).
         SDL_MouseButtonFlags mouseButtons = 0;
         // Holding the right button is explicit enough to count while a gamepad is in use too.
         if (MousePosition(mousePos, mouseButtons) && (mouseButtons & SDL_BUTTON_RMASK)) {
@@ -1395,6 +1398,7 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
             intent.pitch = 0.0f;
             intent.roll = 0.0f;
             if (mouseButtons & SDL_BUTTON_LMASK) intent.buttons |= kWpadA;
+            if (mouseButtons & SDL_BUTTON_MMASK) intent.buttons |= kWpadB;
         }
     }
     if (chan == 0 && g_heldButtons.load(std::memory_order_relaxed) != 0) {

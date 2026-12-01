@@ -2260,7 +2260,10 @@ std::vector<OptRow> OptionsRows(int tab) {
         table("Jump (2)", padCell(PadControl::Two), keyCell(Keybinds::kJump));
         table("Fire / Bomb (1)", padCell(PadControl::One), keyCell(Keybinds::kRun));
         table("Morph Ball / Missile (A)", padCell(PadControl::A), keyCell(Keybinds::kA));
-        table("Lock on (B)", padCell(PadControl::B), fixed("None"));
+        table("Lock on (B)", padCell(PadControl::B), keyCell(Keybinds::kB),
+              RuntimeConfigFile::MousePointer(true)
+                  ? "Locks on in first-person view. With the mouse: the middle button, while the right one points."
+                  : std::string());
         table("First-person view (point)", padCell(PadControl::Point),
               fixed(RuntimeConfigFile::MousePointer(true) ? "Right mouse button" : "None"));
         table("Concentrate (remote upright)", padCell(PadControl::Upright), fixed("None"),

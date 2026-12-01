@@ -31,6 +31,7 @@ const std::array<Default, kActionCount>& Defaults() {
         {"jump", "Jump (2)", {SDL_SCANCODE_X, SDL_SCANCODE_SPACE}},
         {"run", "Fire / Bomb (1)", {SDL_SCANCODE_Z, SDL_SCANCODE_LSHIFT}},
         {"a", "Morph Ball (A)", {SDL_SCANCODE_A}},
+        {"b", "Lock on (B)", {SDL_SCANCODE_B}},
         {"shake", "Shake", {SDL_SCANCODE_C, SDL_SCANCODE_LCTRL}},
         {"tilt_left", "Tilt Left", {SDL_SCANCODE_Q}},
         {"tilt_right", "Tilt Right", {SDL_SCANCODE_E}},
@@ -365,4 +366,6 @@ std::vector<std::pair<int, bool>> ScriptedKeyEvents(uint32_t frame) {
     }
     return out;
 }
+
+bool Scripted() { return !KeyScript().empty(); }
 } // namespace Keybinds
