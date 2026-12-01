@@ -116,7 +116,12 @@ uint32_t g_profileGeneration = 0;  // counts profile loads
 
 // Save / load state chords (PadHotkey; Options > Controls), read from Config.toml on first use. Guarded by g_mutex.
 constexpr size_t kHotkeyCount = static_cast<size_t>(PadHotkey::Count);
-constexpr const char* kHotkeyKeys[kHotkeyCount] = {"expr_save_state", "expr_load_state"};
+constexpr const char* kHotkeyKeys[kHotkeyCount] = {"expr_save_state", "expr_load_state", "expr_fast_forward"};
+constexpr const char* kHotkeyNames[kHotkeyCount] = {"Save state", "Load state", "Fast-forward"};
+// A hotkey's chord until Options changes it (an empty expression in Config.toml is none): fast-forward's is the right
+// stick click, as before it could be changed.
+constexpr const char* kHotkeyDefaults[kHotkeyCount] = {"", "", "`Thumb R`"};
+std::atomic<bool> g_fastForwardHeld{false};
 std::array<std::vector<std::string>, kHotkeyCount> g_hotkeys;
 bool g_hotkeysLoaded = false;
 uint32_t g_hotkeysGeneration = 0;  // counts changes to g_hotkeys (FilterHomeChord)
@@ -150,7 +155,9 @@ void LoadHotkeysLocked() {
     g_hotkeysLoaded = true;
     ++g_hotkeysGeneration;
     for (size_t i = 0; i < kHotkeyCount; ++i) {
-        const std::string text = RuntimeConfigFile::ControllerExpression(kHotkeyKeys[i]);
+        const std::string text = RuntimeConfigFile::HasControllerExpression(kHotkeyKeys[i])
+                                     ? RuntimeConfigFile::ControllerExpression(kHotkeyKeys[i])
+                                     : std::string(kHotkeyDefaults[i]);
         g_hotkeys[i] = ChordInputs(text);
         if (!g_hotkeys[i].empty()) RT_LOGF(RT_TAG_CONFIG, "[hotkey] %s = %s\n", kHotkeyKeys[i], text.c_str());
     }
@@ -769,8 +776,15 @@ MotionHintNames HintNames() {
         SDL_free(ids);
     }
     if (style < 0) {
-        // Keyboard and mouse: the right mouse button points the remote (MousePosition); nothing holds it vertically.
-        if (RuntimeConfigFile::MousePointer(true)) names.point = "the right mouse button";
+        // Keyboard and mouse: the point action points the remote (MousePosition); nothing holds it vertically.
+        if (RuntimeConfigFile::MousePointer(true)) {
+            std::string label = Keybinds::KeyLabel(Keybinds::kPoint);  // "Right mouse button", "Left Alt"
+            if (label.find("mouse button") != std::string::npos) {
+                label[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(label[0])));
+                label = "the " + label;
+            }
+            if (label != "None") names.point = label;
+        }
         return names;
     }
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -1106,14 +1120,16 @@ bool ResetPadBindings(std::string& error) {
     char angle[32];
     std::snprintf(angle, sizeof(angle), "%g", defaults.tiltMaxDegrees);
     lines.push_back({"Tilt/Angle", angle});
-    // The save / load state chords have no default: they are cleared.
+    // The save / load state chords have no default: they are cleared; fast-forward goes back to the right stick click.
     LoadHotkeysLocked();
     for (size_t i = 0; i < kHotkeyCount; ++i) {
-        if (g_hotkeys[i].empty()) continue;
-        g_hotkeys[i].clear();
+        const std::vector<std::string> defaultChord = ChordInputs(kHotkeyDefaults[i]);
+        if (g_hotkeys[i] == defaultChord) continue;
+        g_hotkeys[i] = defaultChord;
         ++g_hotkeysGeneration;
-        RuntimeConfigFile::SetControllerExpression(kHotkeyKeys[i], "");
-        RT_LOGF(RT_TAG_CONFIG, "[hotkey] %s cleared (Options > Controls)\n", kHotkeyKeys[i]);
+        RuntimeConfigFile::SetControllerExpression(kHotkeyKeys[i], kHotkeyDefaults[i]);
+        RT_LOGF(RT_TAG_CONFIG, "[hotkey] %s = %s (Options > Controls, defaults)\n", kHotkeyKeys[i],
+                defaultChord.empty() ? "none" : kHotkeyDefaults[i]);
     }
     return WriteProfileLinesLocked(lines, error);
 }
@@ -1142,6 +1158,13 @@ std::string HotkeyLabel(PadHotkey hotkey) {
     return inputs.empty() ? std::string("None") : PadInputsLabel(inputs);
 }
 
+const char* HotkeyName(PadHotkey hotkey) {
+    const size_t index = static_cast<size_t>(hotkey);
+    return index < kHotkeyCount ? kHotkeyNames[index] : "";
+}
+
+bool FastForwardHeld() { return g_fastForwardHeld.load(std::memory_order_relaxed); }
+
 bool SetHotkey(PadHotkey hotkey, const std::vector<std::string>& inputs, std::string& error) {
     const size_t index = static_cast<size_t>(hotkey);
     if (index >= kHotkeyCount) return false;
@@ -1156,7 +1179,7 @@ bool SetHotkey(PadHotkey hotkey, const std::vector<std::string>& inputs, std::st
         // On its own, an input that already does something would stop doing it (the chord keeps it from the game).
         const std::string& input = inputs[0];
         const std::string label = ShortPadLabel(input, std::max(0, aurora_button_icon_style()));
-        bool used = input == "Shoulder L" || input == "Thumb R";  // the port's: skip a movie, fast-forward
+        bool used = input == "Shoulder L";  // the port's: skip a movie (fast-forward's chord is in g_hotkeys)
         for (int c = 0; c < WiimoteProfile::kControlCount && !used; ++c) {
             const std::vector<std::string> names = g_profile.controls[static_cast<size_t>(c)].ReferencedInputs();
             used = std::find(names.begin(), names.end(), input) != names.end();
@@ -1172,7 +1195,7 @@ bool SetHotkey(PadHotkey hotkey, const std::vector<std::string>& inputs, std::st
     }
     for (size_t i = 0; i < kHotkeyCount; ++i) {
         if (i != index && !inputs.empty() && sorted(inputs) == sorted(g_hotkeys[i])) {
-            error = std::string("Those buttons are already ") + (i == 0 ? "Save state" : "Load state") + "'s.";
+            error = std::string("Those buttons are already ") + kHotkeyNames[i] + "'s.";
             return false;
         }
     }
@@ -1198,21 +1221,38 @@ PadHotkey PollHotkeys(bool allowed) {
     static std::array<bool, kHotkeyCount> s_complete{};
     if (std::all_of(chords.begin(), chords.end(), [](const std::vector<std::string>& c) { return c.empty(); })) {
         s_complete.fill(false);
+        g_fastForwardHeld.store(false, std::memory_order_relaxed);
         return PadHotkey::Count;
     }
     // While a device scan holds the controllers nothing fires, and what was complete stays so (no second firing after).
     const ControllerGate gate;
     if (!gate) return PadHotkey::Count;
     const std::vector<std::string> held = HeldPadInputs();
-    size_t fired = kHotkeyCount;
-    for (size_t i = 0; i < kHotkeyCount; ++i) {
-        const bool complete = !chords[i].empty() && std::all_of(chords[i].begin(), chords[i].end(), [&held](const std::string& n) {
+    std::array<bool, kHotkeyCount> complete{};
+    for (size_t i = 0; i < kHotkeyCount; ++i)
+        complete[i] = !chords[i].empty() && std::all_of(chords[i].begin(), chords[i].end(), [&held](const std::string& n) {
             return std::find(held.begin(), held.end(), n) != held.end();
         });
-        // Two completed at once (one chord inside the other): the one with more buttons.
-        if (complete && !s_complete[i] && allowed && (fired == kHotkeyCount || chords[i].size() > chords[fired].size()))
+    // A completed chord inside a bigger completed one (Thumb R inside Back + Thumb R) does not count: the bigger one does.
+    const auto inside = [&](size_t i) {
+        for (size_t j = 0; j < kHotkeyCount; ++j) {
+            if (j == i || !complete[j] || chords[j].size() <= chords[i].size()) continue;
+            if (std::all_of(chords[i].begin(), chords[i].end(), [&](const std::string& n) {
+                    return std::find(chords[j].begin(), chords[j].end(), n) != chords[j].end();
+                }))
+                return true;
+        }
+        return false;
+    };
+    constexpr size_t kFastForward = static_cast<size_t>(PadHotkey::FastForward);
+    g_fastForwardHeld.store(complete[kFastForward] && !inside(kFastForward), std::memory_order_relaxed);
+    size_t fired = kHotkeyCount;
+    for (size_t i = 0; i < kHotkeyCount; ++i) {
+        // Fast-forward is held (FastForwardHeld), not fired.
+        if (i != kFastForward && complete[i] && !s_complete[i] && allowed && !inside(i) &&
+            (fired == kHotkeyCount || chords[i].size() > chords[fired].size()))
             fired = i;
-        s_complete[i] = complete;
+        s_complete[i] = complete[i];
     }
     if (fired == kHotkeyCount) return PadHotkey::Count;
     RT_LOGF(RT_TAG_RUNTIME, "[hotkey] frame %u: %s (%s); the game's buttons 0x%04X\n", unsigned(VI_HLE_PresentedFrames()),
@@ -1430,17 +1470,18 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         merge(s_profile);
         merge(ScriptIntent());  // after the profile: a scripted Point overrides its resting attitude
         merge(TouchIntent());
-        // Right mouse button held: the remote points at the screen, aimed by the mouse; left click is A, the middle
-        // button B (lock on).
+        // The point action held (the right mouse button unless Options > Controls changed it): the remote points at
+        // the screen, aimed by the mouse; the left button is A and the middle one B (lock on), unless the keyboard
+        // column gives them other jobs (GitHub #31).
         SDL_MouseButtonFlags mouseButtons = 0;
-        // Holding the right button is explicit enough to count while a gamepad is in use too.
-        if (MousePosition(mousePos, mouseButtons) && (mouseButtons & SDL_BUTTON_RMASK)) {
+        // Holding it is explicit enough to count while a gamepad is in use too.
+        if (MousePosition(mousePos, mouseButtons) && Keybinds::Held(Keybinds::kPoint)) {
             mousePointing = true;
             intent.attitude = true;
             intent.pitch = 0.0f;
             intent.roll = 0.0f;
-            if (mouseButtons & SDL_BUTTON_LMASK) intent.buttons |= kWpadA;
-            if (mouseButtons & SDL_BUTTON_MMASK) intent.buttons |= kWpadB;
+            if ((mouseButtons & SDL_BUTTON_LMASK) && !Keybinds::MouseButtonBound(SDL_BUTTON_LEFT)) intent.buttons |= kWpadA;
+            if ((mouseButtons & SDL_BUTTON_MMASK) && !Keybinds::MouseButtonBound(SDL_BUTTON_MIDDLE)) intent.buttons |= kWpadB;
         }
     }
     if (chan == 0 && g_heldButtons.load(std::memory_order_relaxed) != 0) {
