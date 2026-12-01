@@ -68,6 +68,7 @@
 #include "game_folder.h"
 #include "mod_runtime.h"
 #include "mod_install.h"
+#include "hd_movie.h"
 #include "disc_image.h"
 #include "abi_bridge.h"
 #include "guest_flat_memory.h"
@@ -1819,6 +1820,7 @@ int RuntimeMain(int argc, char** argv) {
         // The game reads the mods from here on: a zip still being unpacked is waited for, and the cheat codes of what
         // was installed are read again.
         if (!ModInstall::WaitForInstalls().empty()) ModRuntime::ReloadCheats();
+        HdMovie::LogCopies();
 
         // The controller's button prompts, drawn from the disc when missing or drawn for other bindings (a worker).
         ButtonIcons::Refresh();

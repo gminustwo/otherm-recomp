@@ -416,6 +416,10 @@ struct Playing {
     uint64_t pictures = 0, late = 0;
     bool reportedError = false;
     bool ranOut = false;              // the copy ended before the movie
+    // A movie started from the beginning has no frame texture yet at its first updates (the player sets it up while
+    // the movie prepares): Open looks again each update until it is there.
+    bool awaitingTexture = false;
+    uint32_t textureWaits = 0, textureWaitsPlaying = 0;
 };
 
 std::mutex g_mutex;
@@ -495,40 +499,55 @@ void Finish(Playing& p, const char* why) {
     }
 }
 
-std::unique_ptr<Playing> Start(uint32_t player, uint32_t handle) {
+// Opens the copy of p's movie once the player's name and frame texture are there; until then (a movie started from its
+// beginning: the player sets its texture up while the movie prepares) awaitingTexture asks for another look at the
+// next update. Reported only when the texture is still missing 30 updates into playing.
+void Open(Playing& p, int32_t status) {
+    p.awaitingTexture = false;
+    if (p.movie.empty()) p.movie = ReadName(p.player);
+    uint32_t texture = 0, bytes = 0, size = 0;
+    if (p.movie.empty() || !Memory::TryRead32(p.player + kTexture, texture) ||
+        !Memory::TryRead32(p.player + kTextureBytes, bytes) || !Memory::TryRead32(p.player + kTextureSize, size) ||
+        texture == 0 || bytes != (size >> 16) * (size & 0xFFFF) * 4) {
+        ++p.textureWaits;
+        if (status != 2 || ++p.textureWaitsPlaying < 30) {
+            p.awaitingTexture = true;
+            return;
+        }
+        RT_LOGF(RT_TAG_RUNTIME,
+                "[movie] HD: %s: the player's frame texture is not where it was expected (0x%08X %u 0x%08X) after %u "
+                "updates\n",
+                p.movie.empty() ? "a movie" : p.movie.c_str(), texture, bytes, size, p.textureWaits);
+        return;
+    }
+    std::string note;
+    const fs::path copy = FindCopy(p.movie, note);
+    if (copy.empty()) {
+        if (g_reportedMissing.insert(p.movie).second)
+            RT_LOGF(RT_TAG_RUNTIME, "[movie] HD: no copy of %s (%s)\n", p.movie.c_str(), note.c_str());
+        return;
+    }
+    std::string error;
+    p.stream = Stream::Open(copy, error);
+    if (!p.stream) {
+        RT_LOGF(RT_TAG_RUNTIME, "[movie] HD: %s can't be used: %s\n", DisplayPath(copy).c_str(), error.c_str());
+        return;
+    }
+    p.texture = GuestToHostPtr(texture, bytes);
+    p.ratio = p.stream->Fps() / kSourceFps;
+    RT_LOGF(RT_TAG_RUNTIME,
+            "[movie] HD: %s plays %s: %ux%u AV1, %lld frames at %.3f FPS (%.2f a movie frame), %zu key frames; the "
+            "game's frame texture 0x%08X %ux%u (there after %u update(s) of the movie %s)\n",
+            p.movie.c_str(), DisplayPath(copy).c_str(), p.stream->Width(), p.stream->Height(),
+            static_cast<long long>(p.stream->Count()), p.stream->Fps(), p.ratio, p.stream->KeyCount(), texture,
+            size >> 16, size & 0xFFFF, p.textureWaits, status == 2 ? "playing" : "preparing");
+}
+
+std::unique_ptr<Playing> Start(uint32_t player, uint32_t handle, int32_t status) {
     auto p = std::make_unique<Playing>();
     p->player = player;
     p->handle = handle;
-    p->movie = ReadName(player);
-    if (p->movie.empty()) return p;
-    uint32_t texture = 0, bytes = 0, size = 0;
-    if (!Memory::TryRead32(player + kTexture, texture) || !Memory::TryRead32(player + kTextureBytes, bytes) ||
-        !Memory::TryRead32(player + kTextureSize, size) || texture == 0 || bytes != (size >> 16) * (size & 0xFFFF) * 4) {
-        RT_LOGF(RT_TAG_RUNTIME, "[movie] HD: %s: the player's frame texture is not where it was expected (0x%08X %u 0x%08X)\n",
-                p->movie.c_str(), texture, bytes, size);
-        return p;
-    }
-    std::string note;
-    const fs::path copy = FindCopy(p->movie, note);
-    if (copy.empty()) {
-        if (g_reportedMissing.insert(p->movie).second)
-            RT_LOGF(RT_TAG_RUNTIME, "[movie] HD: no copy of %s (%s)\n", p->movie.c_str(), note.c_str());
-        return p;
-    }
-    std::string error;
-    p->stream = Stream::Open(copy, error);
-    if (!p->stream) {
-        RT_LOGF(RT_TAG_RUNTIME, "[movie] HD: %s can't be used: %s\n", DisplayPath(copy).c_str(), error.c_str());
-        return p;
-    }
-    p->texture = GuestToHostPtr(texture, bytes);
-    p->ratio = p->stream->Fps() / kSourceFps;
-    RT_LOGF(RT_TAG_RUNTIME,
-            "[movie] HD: %s plays %s: %ux%u AV1, %lld frames at %.3f FPS (%.2f a movie frame), %zu key frames; the "
-            "game's frame texture 0x%08X %ux%u\n",
-            p->movie.c_str(), DisplayPath(copy).c_str(), p->stream->Width(), p->stream->Height(),
-            static_cast<long long>(p->stream->Count()), p->stream->Fps(), p->ratio, p->stream->KeyCount(), texture,
-            size >> 16, size & 0xFFFF);
+    Open(*p, status);
     return p;
 }
 
@@ -662,16 +681,52 @@ void SetEnabled(bool enabled) {
 
 fs::path Folder() { return RuntimeConfigFile::ApplicationDataDirectory() / "movies"; }
 
-size_t InstalledCount() {
-    static const size_t count = [] {
+Copies InstalledCopies() {
+    static std::mutex mutex;
+    static Copies counted;
+    static std::chrono::steady_clock::time_point countedAt;
+    std::lock_guard lock(mutex);
+    const auto now = std::chrono::steady_clock::now();
+    if (countedAt != std::chrono::steady_clock::time_point{} && now - countedAt < std::chrono::seconds(2)) return counted;
+    Copies copies;
+    std::set<std::string> names;
+    const auto countIn = [&names](const fs::path& dir) {
         size_t n = 0;
         std::error_code ec;
-        for (fs::directory_iterator it(Folder(), ec), end; !ec && it != end; it.increment(ec)) {
-            if (it->path().extension() == ".ivf" && it->is_regular_file(ec)) ++n;
+        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->path().extension() == ".ivf" && it->is_regular_file(ec)) {
+                ++n;
+                names.insert(RuntimeConfigFile::PathToUtf8(it->path().stem()));
+            }
         }
         return n;
-    }();
-    return count;
+    };
+    copies.own = countIn(Folder());
+    for (const auto& mod : ModInstall::List()) {
+        if (!mod.enabled) continue;
+        const size_t n = countIn(ModInstall::Folder() / RuntimeConfigFile::PathFromUtf8(mod.name) / "movies");
+        if (n != 0) copies.mods.emplace_back(mod.name, n);
+    }
+    copies.movies = names.size();
+    counted = copies;
+    countedAt = now;
+    return copies;
+}
+
+std::string DescribeSources(const Copies& copies) {
+    std::string mods;
+    for (const auto& [name, count] : copies.mods) mods += (mods.empty() ? "" : ", ") + name;
+    if (!mods.empty()) mods = (copies.mods.size() == 1 ? "the mod " : "the mods ") + mods;
+    if (copies.own == 0) return mods;
+    return mods.empty() ? "the movies folder" : "the movies folder and " + mods;
+}
+
+void LogCopies() {
+    const Copies copies = InstalledCopies();
+    std::string where = std::to_string(copies.own) + " in the movies folder";
+    for (const auto& [name, count] : copies.mods) where += ", " + std::to_string(count) + " in mod \"" + name + "\"";
+    RT_LOGF(RT_TAG_RUNTIME, "[movie] HD copies of %zu movie(s): %s; HD movies %s\n", copies.movies, where.c_str(),
+            Enabled() ? "on" : "off");
 }
 
 void Update(uint32_t player, int32_t status) {
@@ -686,8 +741,10 @@ void Update(uint32_t player, int32_t status) {
         p = nullptr;
     }
     if (p == nullptr) {
-        g_playing.push_back(Start(player, handle));
+        g_playing.push_back(Start(player, handle, status));
         p = g_playing.back().get();
+    } else if (p->awaitingTexture) {
+        Open(*p, status);
     }
     if (!p->stream || status != 2) return;  // preparing: the worker decodes the first pictures meanwhile
 

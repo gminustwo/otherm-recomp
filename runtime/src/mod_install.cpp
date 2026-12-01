@@ -28,11 +28,12 @@ uint16_t Le16(const uint8_t* p) { return uint16_t(p[0] | (p[1] << 8)); }
 uint32_t Le32(const uint8_t* p) { return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24); }
 uint64_t Le64(const uint8_t* p) { return uint64_t(Le32(p)) | (uint64_t(Le32(p + 4)) << 32); }
 
-// The folder holding files/, textures/ or code/ (native code mods), a Riivolution pack or Other M Redux's files
-// (riivolution.h FindPackRoot): `dir` itself, or the first one found up to three levels down.
+// The folder holding files/, textures/, code/ (native code mods) or movies/ (HD movie copies, hd_movie.h), a
+// Riivolution pack or Other M Redux's files (riivolution.h FindPackRoot): `dir` itself, or the first one found up to
+// three levels down.
 fs::path FindRoot(const fs::path& dir, int depth = 3) {
     std::error_code ec;
-    for (const char* sub : {"files", "textures", "code"})
+    for (const char* sub : {"files", "textures", "code", "movies"})
         if (fs::is_directory(dir / sub, ec)) return dir;
     if (fs::path pack = RuntimeRiivolution::FindPackRoot(dir, 0); !pack.empty()) return pack;
     if (depth == 0) return {};
@@ -185,7 +186,7 @@ void InstallZip(const fs::path& zip) {
             g_installTotal.store(total, std::memory_order_relaxed);
         })) {
         modRoot = FindRoot(temp);
-        if (modRoot.empty()) error = "no files/, textures/, code/ folder, Riivolution pack or Other M Redux files inside";
+        if (modRoot.empty()) error = "no files/, textures/, code/ or movies/ folder, Riivolution pack or Other M Redux files inside";
     }
     if (modRoot.empty()) {
         RT_LOGF(RT_TAG_RUNTIME, "mods: %s not installed (%s)\n", RuntimeConfigFile::PathToUtf8(zip.filename()).c_str(), error.c_str());
@@ -295,17 +296,23 @@ bool SelfCheck() {
     std::ofstream(work / "good.zip", std::ios::binary) << zipOf("My Mod/files/a.txt", "hello");
     std::ofstream(work / "bad.zip", std::ios::binary) << zipOf("../evil.txt", "x");
     std::ofstream(work / "redux.zip", std::ios::binary) << zipOf("redux.rel", "rel");
+    std::ofstream(work / "movies.zip", std::ios::binary) << zipOf("HD Movies/movies/dm01to02.ivf", "ivf");
     std::string error;
     const bool good = ExtractZip(work / "good.zip", work / "out", error) && FindRoot(work / "out") == work / "out" / "My Mod" &&
                       fs::file_size(work / "out" / "My Mod" / "files" / "a.txt", ec) == 5;
     const bool bad = !ExtractZip(work / "bad.zip", work / "out2", error) && !fs::exists(work / "evil.txt", ec);
     // Other M Redux's release zip holds its files at the top, without an XML: the zip's folder is the mod.
     const bool redux = ExtractZip(work / "redux.zip", work / "out3", error) && FindRoot(work / "out3") == work / "out3";
+    // A mod of HD movie copies alone (hd_movie.h) is a mod too.
+    const bool movies = ExtractZip(work / "movies.zip", work / "out4", error) &&
+                        FindRoot(work / "out4") == work / "out4" / "HD Movies";
     fs::remove_all(work, ec);
-    return good && bad && redux;
+    return good && bad && redux && movies;
 }
 
-void StartInstallingDroppedZips() {
+namespace {
+// The zips in the mods folder, in name order: dropped there and not unpacked yet.
+std::vector<fs::path> DroppedZips() {
     std::error_code ec;
     std::vector<fs::path> zips;
     for (const auto& entry : fs::directory_iterator(Folder(), ec)) {
@@ -314,18 +321,15 @@ void StartInstallingDroppedZips() {
         if (entry.is_regular_file(ec) && ext == ".zip") zips.push_back(entry.path());
     }
     std::sort(zips.begin(), zips.end());
-    std::vector<fs::path> later;
-    for (const fs::path& zip : zips) {
-        if (NeedsEarlyInstall(zip)) InstallZip(zip);
-        else later.push_back(zip);
-    }
-    if (later.empty()) return;
+    return zips;
+}
+
+// Unpacks `zips` one after the other on a worker; the caller has set g_installBusy.
+void StartWorker(std::vector<fs::path> zips) {
     {
         std::lock_guard<std::mutex> lock(g_installMutex);
-        g_installQueue = later;
+        g_installQueue = std::move(zips);
     }
-    g_installBusy.store(true);
-    RT_LOGF(RT_TAG_RUNTIME, "mods: installing %zu zip(s) while the start screen is up\n", later.size());
     // Detached: quitting during an install must not end in a joinable thread at exit; the zip stays until it is
     // unpacked whole, so the next start installs it again.
     std::thread([] {
@@ -344,6 +348,34 @@ void StartInstallingDroppedZips() {
         }
         g_installBusy.store(false);
     }).detach();
+}
+} // namespace
+
+void StartInstallingDroppedZips() {
+    std::vector<fs::path> later;
+    for (const fs::path& zip : DroppedZips()) {
+        if (NeedsEarlyInstall(zip)) InstallZip(zip);
+        else later.push_back(zip);
+    }
+    if (later.empty()) return;
+    g_installBusy.store(true);
+    RT_LOGF(RT_TAG_RUNTIME, "mods: installing %zu zip(s) while the start screen is up\n", later.size());
+    StartWorker(std::move(later));
+}
+
+size_t DroppedZipCount() { return DroppedZips().size(); }
+
+bool InstallDroppedZipsNow() {
+    std::vector<fs::path> zips = DroppedZips();
+    if (zips.empty()) {
+        RT_LOGF(RT_TAG_RUNTIME, "mods: refresh: no new zips in the mods folder\n");
+        return false;
+    }
+    bool idle = false;
+    if (!g_installBusy.compare_exchange_strong(idle, true)) return false;  // the worker is still on others
+    RT_LOGF(RT_TAG_RUNTIME, "mods: refresh: installing %zu zip(s) added since the start\n", zips.size());
+    StartWorker(std::move(zips));
+    return true;
 }
 
 InstallStatus Installing() {

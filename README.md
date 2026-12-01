@@ -55,9 +55,10 @@ them in place.
 ## Mods
 
 Put a mod in `UserData/mods` (Options > Mods > **Open the mods folder**): its zip as you downloaded it, or its
-folder. A zip is unpacked once, at the next start, with its progress on the start screen. Mods made for Dolphin's
+folder. A zip is unpacked once, at the next start, with its progress on the start screen; one added while the game
+runs is unpacked right away with Options > Mods > **Refresh**. Mods made for Dolphin's
 Riivolution work as they are, and their options (the ones Dolphin's Riivolution menu shows) are listed under the mod
-in Options > Mods.
+in Options > Mods. A mod can also hold HD copies of the movies (see [HD movies](#hd-movies)).
 
 **[Other M Redux](https://github.com/ShadowOne333/Metroid-Other-M-Redux)**: download `Other.M.Redux.zip` from its
 Releases page and put it in the mods folder as it is (or unpack it into a folder of its own there). Its models,
@@ -75,8 +76,23 @@ folder**) as `<name>.ivf`, named after the movie it replaces (`dm01to02.ivf` for
 video in an IVF file, 8 or 10 bits, at any size and frame rate: make it 16:9 (3840x2160, say) from the whole 640x480
 picture, which the game shows stretched to 16:9. A copy at twice the frame rate (59.94 FPS) plays at 60 FPS, as the
 game draws movies at 30. The game still plays its own movie underneath: its sound, subtitles, timing and skipping
-are unchanged, and the copy follows it frame by frame. A mod that replaces a movie can carry its own copy in a
-`movies` folder of its own. Options > Textures > **HD movies** turns them off.
+are unchanged, and the copy follows it frame by frame. Options > Textures > **HD movies** turns them off.
+
+A set of copies can also be shared as a mod: a folder with a `movies` folder in it, holding the `.ivf` files.
+
+```
+Other M HD Movies/
+  movies/
+    dm01to02.ivf
+    STAFF_ROLL.ivf
+    ...
+```
+
+Put the folder, or a zip of it, in the mods folder like any other mod (see [Mods](#mods)); Options > Mods turns it on
+and off. Make the zip without compression ("store"): AV1 video doesn't shrink, and the zip unpacks faster. A copy in
+`UserData/movies` comes before a mod's copy of the same movie. Some mods replace movies with their own versions
+(Other M Redux replaces 13): while such a mod is on, a copy made from the disc's version of one of those isn't shown,
+as it wouldn't match the mod's picture; only a copy in that mod's own `movies` folder is.
 
 ## Installing on Windows
 
