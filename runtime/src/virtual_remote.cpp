@@ -368,6 +368,31 @@ void RoundDpad(Intent& intent) {
     if (std::fabs(y) >= kTan22_5 * std::fabs(x)) intent.buttons |= y > 0.0f ? kWpadRight : kWpadLeft;
 }
 
+// First-person aim sensitivity (virtual_remote.h SetAimSensitivity); -1 until read from Config.toml.
+std::atomic<int> g_aimPercent{-1};
+
+int AimPercent() {
+    int percent = g_aimPercent.load(std::memory_order_relaxed);
+    if (percent < 0) {
+        percent = RuntimeConfigFile::AimSensitivity();
+        g_aimPercent.store(percent, std::memory_order_relaxed);
+    }
+    return percent;
+}
+
+// The profile's pointer (KPAD pos, -1..1 each way) through the sensitivity curve: its distance from the center raised
+// to 100 / percent, the direction kept. Full tilt stays at the edge.
+void ApplyAimSensitivity(float (&ir)[2]) {
+    const int percent = AimPercent();
+    if (percent == 100) return;
+    const float distance = std::hypot(ir[0], ir[1]);
+    if (distance <= 0.0f) return;
+    const float curved = std::pow(std::min(distance, 1.0f), 100.0f / static_cast<float>(percent));
+    const float scale = curved / distance;
+    ir[0] = std::clamp(ir[0] * scale, -1.0f, 1.0f);
+    ir[1] = std::clamp(ir[1] * scale, -1.0f, 1.0f);
+}
+
 Intent ProfileIntent() {
     std::vector<SDL_Gamepad*> pads;
     int count = 0;
@@ -452,6 +477,16 @@ Intent ProfileIntent() {
     intent.roll = state.roll;
     intent.ir[0] = state.ir[0];
     intent.ir[1] = state.ir[1];
+    ApplyAimSensitivity(intent.ir);
+    // OTHERM_LOG_AIM=1 (tests): the stick's pointer before and after the sensitivity curve, each time it changes.
+    static const bool logAim = std::getenv("OTHERM_LOG_AIM") != nullptr;
+    static float s_loggedAim[2] = {2.0f, 2.0f};
+    if (logAim && (std::fabs(intent.ir[0] - s_loggedAim[0]) > 0.001f || std::fabs(intent.ir[1] - s_loggedAim[1]) > 0.001f)) {
+        s_loggedAim[0] = intent.ir[0];
+        s_loggedAim[1] = intent.ir[1];
+        RT_LOGF(RT_TAG_CONFIG, "[aim] frame %u: stick %.3f, %.3f -> pointer %.3f, %.3f (sensitivity %d%%)\n",
+                unsigned(VI_HLE_PresentedFrames()), state.ir[0], state.ir[1], intent.ir[0], intent.ir[1], AimPercent());
+    }
     intent.move[0] = state.dpad[0] - state.dpad[1];
     intent.move[1] = state.dpad[3] - state.dpad[2];
     if (OthermMove::Enabled()) RoundDpad(intent);
@@ -1301,6 +1336,13 @@ void SetMotor(uint32_t chan, bool on) {
     }
     SendMotorLocked(chan, on, log);
 }
+
+void SetAimSensitivity(int percent) {
+    g_aimPercent.store(std::clamp(percent, RuntimeConfigFile::kAimSensitivityMin, RuntimeConfigFile::kAimSensitivityMax),
+                       std::memory_order_relaxed);
+}
+
+int AimSensitivity() { return AimPercent(); }
 
 void SetRumbleStrength(int percent) {
     g_rumblePercent.store(std::clamp(percent, 0, 200), std::memory_order_relaxed);
