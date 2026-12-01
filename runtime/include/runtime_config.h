@@ -67,6 +67,7 @@ struct RuntimeUserConfig {
     std::optional<bool> prefetchTextures;
     std::optional<bool> showFps;
     std::optional<bool> mousePointer;   // [input] mouse_pointer: the mouse aims the Wii pointer (default on)
+    std::optional<bool> touchpadOptions;  // [input] touchpad_options: a touchpad click opens Options (default on)
     std::optional<bool> frameGraph;     // [video] frame_graph, frame times under the FPS counter
     std::optional<bool> hdMovies;       // [video] hd_movies: upscaled movie copies (hd_movie.cpp), default on
     std::optional<bool> vsync;          // [video] vsync, presents wait for the display
@@ -106,6 +107,8 @@ struct RuntimeUserConfig {
     std::array<std::optional<std::string>, 12> controllerButtons;
     std::optional<bool> rumbleEnabled;
     std::optional<int32_t> rumbleStrength;  // [controller] rumble_strength, percent 0-200 (Options > Controls)
+    // [controller] aim_sensitivity, percent 25-200: how the stick moves the first-person pointer (Options > Controls).
+    std::optional<int32_t> aimSensitivity;
     std::optional<int32_t> muteHotkey;
     std::optional<int32_t> fastForwardSpeed;  // [game] fast_forward_speed: 2..8 times, 0 = as fast as the PC goes
     std::optional<bool> skipAnyCutscene;      // [game] skip_cutscenes: "any" (default) or "seen" (the game's own rule)
@@ -504,6 +507,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
 
     config.rumbleEnabled = FindConfigValue<bool>(document, "controller", "rumble");
     config.rumbleStrength = FindConfigInt(document, "controller", "rumble_strength");
+    config.aimSensitivity = FindConfigInt(document, "controller", "aim_sensitivity");
     if (auto value = FindConfigInt(document, "audio", "mute_key")) {
         config.muteHotkey = *value;
     }
@@ -620,6 +624,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
         config.antiAliasing = *value;
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
     config.mousePointer = FindConfigValue<bool>(document, "input", "mouse_pointer");
+    config.touchpadOptions = FindConfigValue<bool>(document, "input", "touchpad_options");
     config.frameGraph = FindConfigValue<bool>(document, "video", "frame_graph");
     config.hdMovies = FindConfigValue<bool>(document, "video", "hd_movies");
     config.vsync = FindConfigValue<bool>(document, "video", "vsync");
@@ -915,6 +920,15 @@ inline bool SetMousePointer(bool value) {
     return WriteSetting("input", "mouse_pointer", value ? "true" : "false");
 }
 
+inline bool TouchpadOptions(bool fallback = true) {
+    return Get().touchpadOptions.value_or(fallback);
+}
+
+inline bool SetTouchpadOptions(bool value) {
+    Mutable().touchpadOptions = value;
+    return WriteSetting("input", "touchpad_options", value ? "true" : "false");
+}
+
 inline bool FrameGraph(bool fallback = false) {
     return Get().frameGraph.value_or(fallback);
 }
@@ -1037,6 +1051,18 @@ inline bool SetRumbleStrength(int32_t percent) {
     Mutable().rumbleEnabled = percent > 0;
     WriteSetting("controller", "rumble", percent > 0 ? "true" : "false");
     return WriteSetting("controller", "rumble_strength", std::to_string(percent));
+}
+
+// First-person aim sensitivity in percent (100 = the stick's position is the pointer's, as before; 25-200).
+inline constexpr int32_t kAimSensitivityMin = 25, kAimSensitivityMax = 200;
+inline int32_t AimSensitivity() {
+    return std::clamp(Get().aimSensitivity.value_or(100), kAimSensitivityMin, kAimSensitivityMax);
+}
+
+inline bool SetAimSensitivity(int32_t percent) {
+    percent = std::clamp(percent, kAimSensitivityMin, kAimSensitivityMax);
+    Mutable().aimSensitivity = percent;
+    return WriteSetting("controller", "aim_sensitivity", std::to_string(percent));
 }
 
 inline int32_t MuteHotkey(int32_t fallback) {
@@ -1531,6 +1557,12 @@ inline void LogLoadedConfig() {
             }
             if (config.showFps) {
                 std::cout << " show_fps=" << (*config.showFps ? "true" : "false");
+            }
+            if (config.aimSensitivity) {
+                std::cout << " aim_sensitivity=" << *config.aimSensitivity;
+            }
+            if (config.touchpadOptions) {
+                std::cout << " touchpad_options=" << (*config.touchpadOptions ? "true" : "false");
             }
             if (config.textureReplacements) {
                 std::cout << " texture_replacements=" << (*config.textureReplacements ? "true" : "false");

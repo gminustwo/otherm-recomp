@@ -21,8 +21,9 @@ them in place.
 
 ## What it adds
 
-- **Options** (Start + Back together, F1, or the Guide button): pages for Game, Display, Sound, Controls, Textures,
-  Saves, Cheats and Mods. LB / RB turn the pages; the mouse works too. The game pauses while it is open.
+- **Options** (Start + Back together, F1, the Guide button, or a PlayStation controller's touchpad): pages for Game,
+  Display, Sound, Controls, Textures, Saves, Cheats and Mods. LB / RB turn the pages; the mouse works too. The game
+  pauses while it is open.
 - **Display**: internal resolution, any window size and aspect ratio (Fill screen draws a wider 3D view for 16:10,
   21:9 and 32:9, with the HUD moved to the screen's edges), frame interpolation to 90, 120, 144 or 240 FPS, V-Sync,
   and the game's bloom (the glow around bright lights): as the game draws it, at the Wii's resolution, blurred to
@@ -200,6 +201,10 @@ in). With an Xbox-style pad, or the Steam Deck's own controls:
 
 In the game's menus X and B swap, so B goes back. Any Dolphin Wii Remote profile works the same way: put it next to
 the game as `Metroid.ini`, or point `OTHERM_WIIMOTE_PROFILE` at it.
+
+**First-person aim sensitivity** (Options > Controls) sets how far a small push of the stick moves the pointer in
+first-person view: below 100% aiming near the middle is finer, and a full push still reaches the screen's edge, where
+the view turns.
 
 On the keyboard the arrow keys move, X or Space is 2, Z or Left Shift is 1, A is A, B is B (lock on), C or Left Ctrl
 shakes, Q and E tilt, Enter or Esc is + and - or Tab is -; Options > Controls changes them. With the mouse (Options >

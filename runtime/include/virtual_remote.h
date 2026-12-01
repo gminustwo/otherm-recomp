@@ -107,6 +107,12 @@ PadHotkey PollHotkeys(bool allowed);
 void SetMotor(uint32_t chan, bool on);
 void SetRumbleStrength(int percent);
 int RumbleStrength();
+// First-person aim sensitivity (GitHub #16; Options > Controls, Config.toml [controller] aim_sensitivity), percent
+// 25-200: the stick's distance from its center, raised to the power 100 / percent, is the pointer's from the screen's
+// center. Below 100 the pointer moves less near the middle (finer aim) and still reaches the edges at full tilt, where
+// the view turns; 100 is the stick's own position. The mouse and the profile's other inputs are unchanged.
+void SetAimSensitivity(int percent);
+int AimSensitivity();
 // Options pauses the game: the motors stop until the game runs again.
 void PauseRumble(bool paused);
 // A quarter-second rumble at the current strength (Options, when the strength changes), so it can be felt.

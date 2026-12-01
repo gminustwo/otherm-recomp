@@ -1135,6 +1135,12 @@ void HandleEvents(const AuroraEvent* events) noexcept {
                 g_ffPadHeld = down && !chord;
             } else if (down && ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
                 RequestOptionsToggle();
+            } else if (down && ev->sdl.gbutton.button == SDL_GAMEPAD_BUTTON_TOUCHPAD &&
+                       RuntimeConfigFile::TouchpadOptions(true)) {
+                // A PlayStation controller's touchpad click (GitHub #30; Options > Controls > Touchpad opens Options).
+                // No game control and no Options binding uses the touchpad (VirtualRemote::CaptureInputs).
+                RT_LOGF(RT_TAG_RUNTIME, "[input] touchpad click: Options %s\n", g_optOpen ? "close" : "open");
+                RequestOptionsToggle();
             }
         }
         if (!keysTaken && !g_optMuteCapture && g_muteHotkey != PAD_KEY_INVALID &&
@@ -2306,9 +2312,33 @@ std::vector<OptRow> OptionsRows(int tab) {
         vibration.sliderMax = 200;
         vibration.setSlider = [](int v) { SetRumbleStrength(v); };
         rows.push_back(std::move(vibration));
+        // GitHub #16: the stick moved the first-person pointer 1:1, so aiming near the middle took a very light touch.
+        const auto setAim = [](int percent) {
+            percent = std::clamp((percent + 2) / 5 * 5, int(RuntimeConfigFile::kAimSensitivityMin),
+                                 int(RuntimeConfigFile::kAimSensitivityMax));
+            if (percent == VirtualRemote::AimSensitivity()) return;
+            VirtualRemote::SetAimSensitivity(percent);
+            RuntimeConfigFile::SetAimSensitivity(percent);
+            RT_LOGF(RT_TAG_RUNTIME, "[settings] first-person aim sensitivity %d%%\n", percent);
+        };
+        OptRow aim{"First-person aim sensitivity", Percent(VirtualRemote::AimSensitivity()),
+                   [setAim](int d) { setAim(VirtualRemote::AimSensitivity() + d * 5); },
+                   "How far the pointer moves for a small push of the stick in first-person view. Lower is finer near "
+                   "the middle; a full push still reaches the screen's edge, where the view turns. 100% is the stick's "
+                   "own position."};
+        aim.slider = VirtualRemote::AimSensitivity();
+        aim.sliderMax = RuntimeConfigFile::kAimSensitivityMax;
+        aim.setSlider = setAim;
+        rows.push_back(std::move(aim));
         rows.push_back({"Mouse aims the Wii pointer", OnOff(RuntimeConfigFile::MousePointer(true)), [](int) {
             RuntimeConfigFile::SetMousePointer(!RuntimeConfigFile::MousePointer(true));
         }, "Hold the right mouse button to point at the screen; a left click is A."});
+        rows.push_back({"Touchpad opens Options", OnOff(RuntimeConfigFile::TouchpadOptions(true)), [](int) {
+            const bool on = !RuntimeConfigFile::TouchpadOptions(true);
+            RuntimeConfigFile::SetTouchpadOptions(on);
+            RT_LOGF(RT_TAG_RUNTIME, "[settings] touchpad opens Options %s\n", on ? "on" : "off");
+        }, "A click on a PlayStation controller's touchpad opens and closes Options, as Start + Back do. Through Steam "
+           "Input, Steam decides what the touchpad sends."});
         rows.push_back({"Controller: default buttons", "", [](int d) {
             if (d != 0) return;
             std::string error;
@@ -3236,7 +3266,7 @@ void FilterMenuInput(uint32_t chan, WiiRemoteInput::KpadSample& sample) noexcept
     sample.hold &= ~g_optSuppress;
 }
 
-// Tests: OTHERM_TEST_PAD_EVENTS="<frame>:<lb|rb|a|start|q|e|f1|f+|f-|dc>,..." posts a controller button or a key press (down,
+// Tests: OTHERM_TEST_PAD_EVENTS="<frame>:<lb|rb|a|start|tp|q|e|f1|f+|f-|dc>,..." posts a controller button or a key press (down,
 // then up) at that presented frame, for the Options page buttons. Posted, because SDL drops a background window's
 // controller events (run-otherm.ps1 keeps the test window in the background), so a virtual pad would not get through.
 void PostTestEvents() {
@@ -3356,12 +3386,14 @@ void PostTestEvents() {
         }
         for (const bool down : {true, false}) {
             SDL_Event event{};
-            if (press.what == "lb" || press.what == "rb" || press.what == "a" || press.what == "start") {
-                // "a" / "start": the controller's A / Start (the cutscene skip; settings_overlay HandleEvents).
+            if (press.what == "lb" || press.what == "rb" || press.what == "a" || press.what == "start" || press.what == "tp") {
+                // "a" / "start": the controller's A / Start (the cutscene skip; settings_overlay HandleEvents); "tp" its
+                // touchpad click.
                 event.type = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
                 event.gbutton.button = press.what == "lb"   ? SDL_GAMEPAD_BUTTON_LEFT_SHOULDER
                                        : press.what == "rb" ? SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER
                                        : press.what == "a"  ? SDL_GAMEPAD_BUTTON_SOUTH
+                                       : press.what == "tp" ? SDL_GAMEPAD_BUTTON_TOUCHPAD
                                                             : SDL_GAMEPAD_BUTTON_START;
                 event.gbutton.down = down;
             } else if (press.what == "q" || press.what == "e" || press.what == "f1") {
