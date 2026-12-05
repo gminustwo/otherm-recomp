@@ -6,9 +6,9 @@
 #include <vector>
 
 // HD movie replacements: an upscaled copy of one of the game's Sofdec movies (movie/<name>.sfd) as AV1 in an IVF file,
-// <name>.ivf, plays in place of the game's 640x480 picture. The game still plays its own movie: its sound, timing,
+// <name>.ivf, or any video ffmpeg reads in an MP4 file (<name>.mp4, when the build found ffmpeg), plays in place of the game's 640x480 picture. The game still plays its own movie: its sound, timing,
 // subtitles, skip and end are untouched. Each frame the port reads which movie frame the game shows and hands aurora
-// the matching picture of the copy (AuroraSetMoviePicture), decoded ahead on a worker by dav1d. Any size and frame
+// the matching picture of the copy (AuroraSetMoviePicture), decoded ahead on a worker by dav1d (IVF) or ffmpeg (MP4). Any size and frame
 // rate: a 59.94 FPS copy of a 29.97 FPS movie shows its in-between frames on the retraces between the game's.
 //
 // Where copies are looked for: <UserData>/movies, then the movies/ folder of each enabled mod (a mod can be just that

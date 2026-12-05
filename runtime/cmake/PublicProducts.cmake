@@ -80,6 +80,10 @@ target_compile_definitions(otherm_runtime_common PRIVATE
 target_link_libraries(otherm_runtime_common PRIVATE
     aurora::gx aurora::pad aurora::si aurora::vi aurora::mtx)
 target_link_libraries(otherm_runtime_common PRIVATE otherm_platform otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls otherm::dav1d)
+if(OTHERM_FFMPEG_FOUND)
+    target_compile_definitions(otherm_runtime_common PRIVATE OTHERM_HAVE_FFMPEG=1)
+    target_link_libraries(otherm_runtime_common PRIVATE PkgConfig::OTHERM_FFMPEG)
+endif()
 if(OTHERM_PLATFORM_WINDOWS)
     # ole32/uuid: the first-start game folder picker (game_folder.cpp).
     target_link_libraries(otherm_runtime_common PRIVATE shell32 windowsapp ole32 uuid)
