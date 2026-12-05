@@ -517,7 +517,17 @@ private:
 
     static std::unique_ptr<Stream> OpenImpl(const fs::path& path, std::string& error) {
         std::unique_ptr<Mp4Stream> stream(new Mp4Stream());
-        if (avformat_open_input(&stream->formatContext_, path.c_str(), nullptr, nullptr) < 0) {
+        std::string path8;
+#ifdef _WIN32
+        // Windows fs::path is wstring; ffmpeg expects a UTF-8 const char*.
+        int wlen = static_cast<int>(path.native().size());
+        int ulen = WideCharToMultiByte(CP_UTF8, 0, path.native().c_str(), wlen, nullptr, 0, nullptr, nullptr);
+        path8.assign(ulen, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, path.native().c_str(), wlen, path8.data(), ulen, nullptr, nullptr);
+#else
+        path8 = path.string();
+#endif
+        if (avformat_open_input(&stream->formatContext_, path8.c_str(), nullptr, nullptr) < 0) {
             error = "avformat could not open it";
             return nullptr;
         }
