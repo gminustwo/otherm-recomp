@@ -9,7 +9,19 @@
 #include "runtime_log.h"
 
 #include <dolphin/gx/GXAurora.h>
+
 #include <dav1d/dav1d.h>
+
+#ifdef OTHERM_HAVE_FFMPEG
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/imgutils.h>
+#include <libavutil/rational.h>
+#include <libswscale/swscale.h>
+#include <libavutil/frame.h>
+}
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -20,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -146,34 +159,76 @@ AuroraMoviePicture Describe(const Dav1dPicture& pic) {
     return out;
 }
 
-// An IVF file of AV1, read on a worker: dav1d decodes ahead of the frame the game asks for, and jumps (from the key
-// frame at or before it) when the game asks for one far from what is decoded. The worker hands each picture to aurora
-// as soon as it is decoded (AuroraUploadMoviePicture: a copy into GPU staging memory), so the game's thread only
-// passes handles on.
+class IvfStream;
+class Mp4Stream;
+
+// A decoded HD copy is a stream the game's thread only passes handles to; a worker decodes ahead of the frame the
+// game asks for, and hands each picture to aurora as soon as it is ready (AuroraUploadMoviePicture: a copy into GPU
+// staging memory). The container is picked by magic in Open(): "DKIF" is an IVF file of AV1 (dav1d); an "ftyp" box
+// is MP4 (ffmpeg, when the build found it). The worker jumps from the key frame at or before the one asked for when
+// the game asks for a frame far from what is decoded.
 class Stream {
 public:
-    static std::unique_ptr<Stream> Open(const fs::path& path, std::string& error) {
-        std::unique_ptr<Stream> stream(new Stream());
-        stream->file_ = OpenRead(path);
-        if (!stream->file_) {
-            error = "can't open it";
-            return nullptr;
+    static std::unique_ptr<Stream> Open(const fs::path& path, std::string& error);
+
+    virtual ~Stream() = default;
+    Stream(const Stream&) = delete;
+    Stream& operator=(const Stream&) = delete;
+
+    virtual uint32_t Width() const = 0;
+    virtual uint32_t Height() const = 0;
+    virtual double Fps() const = 0;
+    virtual int64_t Count() const = 0;
+    virtual size_t KeyCount() const = 0;
+    virtual uint64_t Seeks() const = 0;
+    virtual uint64_t UploadWaits() const = 0;
+    virtual std::string Error() = 0;
+    virtual const char* CodecName() const = 0;
+    virtual AuroraMovieSource* Take(int64_t index) = 0;
+
+protected:
+    Stream() = default;
+
+    // Hands a decoded picture to aurora. While every staging buffer is busy (the GPU still copying from them) it waits
+    // a little; a seek or the end of the stream gives up on it.
+    AuroraMovieSource* UploadPicture(const AuroraMoviePicture& description, const uint8_t* planes[3],
+                                     const int strides[3]) {
+        for (int attempt = 0; attempt < 500; ++attempt) {
+            if (AuroraMovieSource* source = AuroraUploadMoviePicture(&description)) return source;
+            {
+                std::lock_guard lock(mutex_);
+                if (stop_ || seekTo_ >= 0) return nullptr;
+            }
+            ++uploadWaits_;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
-        if (!stream->ReadIndex(error)) return nullptr;
-        Dav1dSettings settings;
-        dav1d_default_settings(&settings);
-        settings.n_threads = 0;        // one per core: the game itself does little while a movie plays
-        settings.max_frame_delay = 0;  // dav1d's choice for that many threads
-        settings.logger.callback = nullptr;
-        if (dav1d_open(&stream->ctx_, &settings) < 0) {
-            error = "dav1d could not start";
-            return nullptr;
-        }
-        stream->worker_ = std::thread([s = stream.get()] { s->Run(); });
-        return stream;
+        Fail("no GPU staging buffer came free for a second");
+        return nullptr;
     }
 
-    ~Stream() {
+    void Fail(const std::string& what) {
+        std::lock_guard lock(mutex_);
+        if (error_.empty()) error_ = what;
+    }
+
+    std::thread worker_;
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool stop_ = false;
+    int64_t seekTo_ = -1;  // the worker starts from the first frame
+    int64_t seekBase_ = 0; // the frame decoding last (re)started at
+    int64_t highest_ = -1; // the furthest frame decoded since
+    std::deque<std::pair<int64_t, AuroraMovieSource*>> ready_;
+    std::atomic<uint64_t> uploadWaits_{0};
+    std::string error_;
+    std::atomic<uint64_t> seeks_{0};
+};
+
+// An IVF file of AV1, read on a worker: dav1d decodes ahead of the frame the game asks for, and jumps (from the key
+// frame at or before it) when the game asks for one far from what is decoded.
+class IvfStream final : public Stream {
+public:
+    ~IvfStream() override {
         {
             std::lock_guard lock(mutex_);
             stop_ = true;
@@ -185,21 +240,16 @@ public:
         if (file_) std::fclose(file_);
     }
 
-    uint32_t Width() const { return width_; }
-    uint32_t Height() const { return height_; }
-    double Fps() const { return fps_; }
-    int64_t Count() const { return static_cast<int64_t>(frames_.size()); }
-    size_t KeyCount() const { return keys_; }
-    uint64_t Seeks() const { return seeks_.load(); }
-    uint64_t UploadWaits() const { return uploadWaits_.load(); }
-    std::string Error() {
-        std::lock_guard lock(mutex_);
-        return error_;
-    }
-
-    // Frame `index`, handed to the caller (who passes it to aurora or releases it), or null while it is not decoded
-    // yet (decoding moves to it).
-    AuroraMovieSource* Take(int64_t index) {
+    uint32_t Width() const override { return width_; }
+    uint32_t Height() const override { return height_; }
+    double Fps() const override { return fps_; }
+    int64_t Count() const override { return static_cast<int64_t>(frames_.size()); }
+    size_t KeyCount() const override { return keys_; }
+    uint64_t Seeks() const override { return seeks_.load(); }
+    uint64_t UploadWaits() const override { return uploadWaits_.load(); }
+    std::string Error() override { std::lock_guard lock(mutex_); return error_; }
+    const char* CodecName() const override { return "AV1"; }
+    AuroraMovieSource* Take(int64_t index) override {
         std::vector<AuroraMovieSource*> dropped;
         AuroraMovieSource* out = nullptr;
         {
@@ -227,7 +277,29 @@ public:
     }
 
 private:
-    Stream() = default;
+    friend class Stream;
+    IvfStream() = default;
+
+    static std::unique_ptr<Stream> OpenImpl(const fs::path& path, std::string& error) {
+        std::unique_ptr<IvfStream> stream(new IvfStream());
+        stream->file_ = OpenRead(path);
+        if (!stream->file_) {
+            error = "can't open it";
+            return nullptr;
+        }
+        if (!stream->ReadIndex(error)) return nullptr;
+        Dav1dSettings settings{};
+        dav1d_default_settings(&settings);
+        settings.n_threads = 0;        // one per core: the game itself does little while a movie plays
+        settings.max_frame_delay = 0;  // dav1d's choice for that many threads
+        settings.logger.callback = nullptr;
+        if (dav1d_open(&stream->ctx_, &settings) < 0) {
+            error = "dav1d could not start";
+            return nullptr;
+        }
+        stream->worker_ = std::thread([s = stream.get()] { s->Run(); });
+        return stream;
+    }
 
     bool ReadIndex(std::string& error) {
         uint8_t header[32];
@@ -279,36 +351,10 @@ private:
         return true;
     }
 
-    void Fail(const std::string& what) {
-        std::lock_guard lock(mutex_);
-        if (error_.empty()) error_ = what;
-    }
-
-    // Hands a decoded picture to aurora. While every staging buffer is busy (the GPU still copying from them) it waits
-    // a little; a seek or the end of the stream gives up on it.
-    AuroraMovieSource* Upload(const Dav1dPicture& picture) {
-        if (picture.p.layout == DAV1D_PIXEL_LAYOUT_I400) {
-            Fail("the copy is monochrome (4:0:0), which isn't supported");
-            return nullptr;
-        }
-        const AuroraMoviePicture description = Describe(picture);
-        for (int attempt = 0; attempt < 500; ++attempt) {
-            if (AuroraMovieSource* source = AuroraUploadMoviePicture(&description)) return source;
-            {
-                std::lock_guard lock(mutex_);
-                if (stop_ || seekTo_ >= 0) return nullptr;
-            }
-            ++uploadWaits_;
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-        Fail("no GPU staging buffer came free for a second");
-        return nullptr;
-    }
-
     void Run() {
         Dav1dData pending{};
         int64_t nextFeed = 0, discardBelow = 0;
-        bool drained = false;
+        bool drained = true;
         std::unique_lock lock(mutex_);
         while (!stop_) {
             if (seekTo_ >= 0) {
@@ -319,15 +365,19 @@ private:
                 ready_.clear();
                 lock.unlock();
                 for (auto* source : dropped) AuroraReleaseMovieSource(source);
-                dav1d_data_unref(&pending);
+                if (pending.sz > 0) dav1d_data_unref(&pending);
                 dav1d_flush(ctx_);
-                int64_t start = target;
-                while (start > 0 && !frames_[static_cast<size_t>(start)].key) --start;
-                nextFeed = start;
+                seekBase_ = target;
+                nextFeed = target;
                 discardBelow = target;
                 drained = false;
                 ++seeks_;
                 lock.lock();
+                if (std::fseek(file_, 32 + frames_[static_cast<size_t>(target)].offset, SEEK_SET) != 0) {
+                    Fail("its frames can't be sought");
+                    continue;
+                }
+                drained = false;
                 continue;
             }
             if (ready_.size() >= kDecodeAhead || drained) {
@@ -379,27 +429,392 @@ private:
             }
         }
         lock.unlock();
-        dav1d_data_unref(&pending);
+        if (pending.sz > 0) dav1d_data_unref(&pending);
     }
 
-    FILE* file_ = nullptr;
+    AuroraMovieSource* Upload(const Dav1dPicture& picture) {
+        if (picture.p.layout == DAV1D_PIXEL_LAYOUT_I400) {
+            Fail("the copy is monochrome (4:0:0), which isn't supported");
+            return nullptr;
+        }
+        const AuroraMoviePicture description = Describe(picture);
+        const uint8_t* planes[3] = {static_cast<const uint8_t*>(picture.data[0]), static_cast<const uint8_t*>(picture.data[1]),
+            static_cast<const uint8_t*>(picture.data[2])};
+        const int strides[3] = {static_cast<int>(picture.stride[0]), static_cast<int>(picture.stride[1]),
+            static_cast<int>(picture.stride[1])};
+        return UploadPicture(description, planes, strides);
+    }
+
     Dav1dContext* ctx_ = nullptr;
+    FILE* file_ = nullptr;
     std::vector<IvfFrame> frames_;
     uint32_t width_ = 0, height_ = 0;
     double fps_ = 0;
     size_t keys_ = 0;
-    std::thread worker_;
-    std::mutex mutex_;
-    std::condition_variable cv_;
-    bool stop_ = false;
-    int64_t seekTo_ = 0;    // the worker starts from the first frame
-    int64_t seekBase_ = 0;  // the frame decoding last (re)started at
-    int64_t highest_ = -1;  // the furthest frame decoded since
-    std::deque<std::pair<int64_t, AuroraMovieSource*>> ready_;
-    std::atomic<uint64_t> uploadWaits_{0};
-    std::string error_;
-    std::atomic<uint64_t> seeks_{0};
 };
+
+// An MP4 file, read on a worker: ffmpeg demuxes and decodes ahead of the frame the game asks for, and jumps (from the
+// key frame at or before it) when the game asks for one far from what is decoded. Any video track works (h264, hevc,
+// av1, vp9...): the same picture hand-off to aurora applies.
+class Mp4Stream final : public Stream {
+public:
+    ~Mp4Stream() override {
+        {
+            std::lock_guard lock(mutex_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        if (worker_.joinable()) worker_.join();
+        for (auto& [index, source] : ready_) AuroraReleaseMovieSource(source);
+    }
+
+    uint32_t Width() const override { return width_; }
+    uint32_t Height() const override { return height_; }
+    double Fps() const override { return fps_; }
+    int64_t Count() const override { return static_cast<int64_t>(frames_.size()); }
+    size_t KeyCount() const override { return keys_; }
+    uint64_t Seeks() const override { return seeks_.load(); }
+    uint64_t UploadWaits() const override { return uploadWaits_.load(); }
+    std::string Error() override { std::lock_guard lock(mutex_); return error_; }
+    const char* CodecName() const override { return codecName_; }
+    AuroraMovieSource* Take(int64_t index) override {
+        std::vector<AuroraMovieSource*> dropped;
+        AuroraMovieSource* out = nullptr;
+        {
+            std::lock_guard lock(mutex_);
+            while (!ready_.empty() && ready_.front().first < index) {
+                dropped.push_back(ready_.front().second);
+                ready_.pop_front();
+            }
+            if (!ready_.empty() && ready_.front().first == index) {
+                out = ready_.front().second;
+                ready_.pop_front();
+            } else {
+                const bool behind = !ready_.empty() ? ready_.front().first > index : index < seekBase_;
+                const bool farAhead = ready_.empty() && index > std::max(highest_, seekBase_) + kSeekAhead;
+                if ((behind || farAhead) && seekTo_ != index) {
+                    seekTo_ = index;
+                    seekBase_ = index;
+                    highest_ = index - 1;
+                }
+            }
+        }
+        cv_.notify_all();
+        for (auto* source : dropped) AuroraReleaseMovieSource(source);
+        return out;
+    }
+
+private:
+    friend class Stream;
+    Mp4Stream() = default;
+
+    struct Mp4Frame {
+        int64_t pts = AV_NOPTS_VALUE;
+        bool key = false;
+    };
+
+    static std::unique_ptr<Stream> OpenImpl(const fs::path& path, std::string& error) {
+        std::unique_ptr<Mp4Stream> stream(new Mp4Stream());
+        if (avformat_open_input(&stream->formatContext_, path.c_str(), nullptr, nullptr) < 0) {
+            error = "avformat could not open it";
+            return nullptr;
+        }
+        if (avformat_find_stream_info(stream->formatContext_, nullptr) < 0) {
+            error = "avformat could not read the stream info";
+            return nullptr;
+        }
+        const AVCodec* decoder = nullptr;
+        stream->streamIndex_ = av_find_best_stream(stream->formatContext_, AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
+        if (stream->streamIndex_ < 0) {
+            error = "no video track in it";
+            return nullptr;
+        }
+        const AVStream* avstream = stream->formatContext_->streams[stream->streamIndex_];
+        stream->width_ = static_cast<uint32_t>(std::max(0, avstream->codecpar->width));
+        stream->height_ = static_cast<uint32_t>(std::max(0, avstream->codecpar->height));
+        stream->fps_ = av_q2d(avstream->avg_frame_rate);
+        if (!(stream->fps_ > 1.0 && stream->fps_ < 1000.0)) stream->fps_ = av_q2d(avstream->r_frame_rate);
+        if (!(stream->fps_ > 1.0 && stream->fps_ < 1000.0)) stream->fps_ = kSourceFps;
+        AVCodecContext* context = avcodec_alloc_context3(decoder);
+        if (context == nullptr || avcodec_parameters_to_context(context, avstream->codecpar) < 0 ||
+            avcodec_open2(context, decoder, nullptr) < 0) {
+            error = "the video decoder could not start";
+            return nullptr;
+        }
+        context->thread_count = 0;  // one per core: the game itself does little while a movie plays
+        stream->codecContext_ = context;
+        if (!stream->ReadIndex(error)) return nullptr;
+        stream->codecName_ = avcodec_get_name(decoder->id);
+        stream->worker_ = std::thread([s = stream.get()] { s->Run(); });
+        return stream;
+    }
+
+    // Walks the file once: frame count, key frames, pts-to-index map, and a measured frame rate from the time stamps.
+    bool ReadIndex(std::string& error) {
+        frames_.reserve(4096);
+        int64_t firstPts = AV_NOPTS_VALUE, lastPts = AV_NOPTS_VALUE, lastIndexPts = AV_NOPTS_VALUE;
+        bool measured = false;
+        AVPacket* packet = av_packet_alloc();
+        if (packet == nullptr) {
+            error = "an mp4 movie needs ffmpeg, which this build was not configured with";
+            return false;
+        }
+        while (av_read_frame(formatContext_, packet) >= 0) {
+            if (packet->stream_index == streamIndex_) {
+                int64_t pts = packet->pts;
+                if (pts == AV_NOPTS_VALUE) pts = packet->dts;
+                if (pts == AV_NOPTS_VALUE) pts = lastIndexPts + 1;
+                const int64_t index = static_cast<int64_t>(frames_.size());
+                // Only the first occurrence of a time stamp maps to a frame: video packets are in decode order, one a
+                // frame.
+                if (ptsIndex_.find(pts) == ptsIndex_.end()) {
+                    ptsIndex_[pts] = index;
+                    if (++ptsCount_ == 1) firstPts = pts;
+                    lastPts = pts;
+                }
+                frames_.push_back(Mp4Frame{pts, (packet->flags & AV_PKT_FLAG_KEY) != 0});
+                lastIndexPts = pts;
+            }
+            av_packet_unref(packet);
+        }
+        av_packet_free(&packet);
+        if (frames_.empty()) {
+            error = "no video frames in it";
+            return false;
+        }
+        // A measured rate from the stored time beats the container's declared one.
+        if (ptsCount_ > 1 && lastPts > firstPts)
+            fps_ = static_cast<double>(ptsCount_ - 1) / ((lastPts - firstPts) * av_q2d(formatContext_->streams[streamIndex_]->time_base));
+        keys_ = 0;
+        for (const auto& frame : frames_) keys_ += frame.key ? 1 : 0;
+        if (fps_ <= 1.0 || fps_ >= 1000.0) fps_ = kSourceFps;
+        return true;
+    }
+
+    void Run() {
+        AVPacket* pending = av_packet_alloc();
+        int64_t nextFeed = 0, discardBelow = 0;
+        bool demuxEof = false, drained = true;
+        std::unique_lock lock(mutex_);
+        while (!stop_) {
+            if (seekTo_ >= 0) {
+                const int64_t target = std::clamp<int64_t>(seekTo_, 0, Count() - 1);
+                seekTo_ = -1;
+                std::vector<AuroraMovieSource*> dropped;
+                for (auto& entry : ready_) dropped.push_back(entry.second);
+                ready_.clear();
+                lock.unlock();
+                for (auto* source : dropped) AuroraReleaseMovieSource(source);
+                av_packet_unref(pending);
+                avcodec_flush_buffers(codecContext_);
+                seekBase_ = target;
+                nextFeed = target;
+                discardBelow = target;
+                drained = false;
+                ++seeks_;
+                lock.lock();
+                if (streamIndex_ >= 0) {
+                    const int64_t targetPts = frames_[static_cast<size_t>(target)].pts;
+                    if (targetPts != AV_NOPTS_VALUE && av_seek_frame(formatContext_, streamIndex_, targetPts, AVSEEK_FLAG_BACKWARD) < 0)
+                        Fail("its frames can't be sought");
+                }
+                continue;
+            }
+            if (ready_.size() >= kDecodeAhead || drained) {
+                cv_.wait(lock);
+                continue;
+            }
+            lock.unlock();
+            if (!hasPending_ && !demuxEof && nextFeed < Count()) {
+                const int read = av_read_frame(formatContext_, pending);
+                if (read < 0) {
+                    demuxEof = true;
+                } else if (pending->stream_index == streamIndex_) {
+                    hasPending_ = true;
+                    ++nextFeed;
+                }
+            }
+            if (hasPending_) {
+                const int sent = avcodec_send_packet(codecContext_, pending);
+                if (sent == 0) {
+                    hasPending_ = false;
+                } else if (sent != AVERROR(EAGAIN)) {
+                    av_packet_unref(pending);
+                    hasPending_ = false;
+                    Fail("the decoder refused a frame (" + std::to_string(sent) + ")");
+                }
+            }
+            AVFrame* frame = av_frame_alloc();
+            const int got = avcodec_receive_frame(codecContext_, frame);
+            AuroraMovieSource* source = nullptr;
+            const int64_t index = got == 0 ? FrameIndex(frame->pts, nextFeed - 1) : -1;
+            if (got == 0 && index >= discardBelow) source = Upload(frame);
+            lock.lock();
+            if (got == 0) {
+                av_frame_free(&frame);
+                if (source == nullptr || seekTo_ >= 0) {
+                    lock.unlock();
+                    if (source != nullptr) AuroraReleaseMovieSource(source);
+                    lock.lock();
+                } else {
+                    highest_ = std::max<int64_t>(highest_, index);
+                    ready_.emplace_back(index, source);
+                }
+            } else if (got == AVERROR(EAGAIN)) {
+                av_frame_free(&frame);
+                if (!hasPending_ && demuxEof && nextFeed >= Count()) drained = true;  // everything fed and given back
+            } else {
+                av_frame_free(&frame);
+                lock.unlock();
+                Fail("the decoder failed (" + std::to_string(got) + ")");
+                lock.lock();
+                if (!hasPending_ && demuxEof && nextFeed >= Count()) drained = true;
+            }
+        }
+        lock.unlock();
+        av_packet_free(&pending);
+        for (auto& [index, source] : ready_) AuroraReleaseMovieSource(source);
+        ready_.clear();
+    }
+
+    // An AVFrame's planes go to aurora as-is (planar YUV 4:2:0/4:2:2/4:4:4, 8 to 16 bits), or through swscale when the
+    // pixel format is not one of those (packed, gray, high-bit-depth non-planar). A mono picture gets neutral chroma.
+    AuroraMovieSource* Upload(AVFrame* frame) {
+        AuroraMoviePicture description{};
+        description.width = frame->width;
+        description.height = frame->height;
+        uint32_t matrix = 1, fullRange = frame->color_range == AVCOL_RANGE_JPEG;
+        switch (frame->colorspace) {
+            case AVCOL_SPC_BT470BG:
+            case AVCOL_SPC_SMPTE170M:
+            case AVCOL_SPC_SMPTE240M: matrix = 0; break;
+            case AVCOL_SPC_BT2020_NCL:
+            case AVCOL_SPC_BT2020_CL: matrix = 2; break;
+            default: break;
+        }
+        description.matrix = matrix;
+        description.fullRange = fullRange;
+        const AVPixelFormat fmt = static_cast<AVPixelFormat>(frame->format);
+        const uint8_t* planes[3] = {frame->data[0], frame->data[1], frame->data[2]};
+        int strides[3] = {frame->linesize[0], frame->linesize[1], frame->linesize[2]};
+        if (fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUV422P || fmt == AV_PIX_FMT_YUV444P ||
+            fmt == AV_PIX_FMT_YUV420P10LE || fmt == AV_PIX_FMT_YUV422P10LE || fmt == AV_PIX_FMT_YUV444P10LE ||
+            fmt == AV_PIX_FMT_YUV420P12LE || fmt == AV_PIX_FMT_YUV422P12LE || fmt == AV_PIX_FMT_YUV444P12LE ||
+            fmt == AV_PIX_FMT_YUV420P16LE || fmt == AV_PIX_FMT_YUV422P16LE || fmt == AV_PIX_FMT_YUV444P16LE) {
+            if (frame->data[1] == nullptr || frame->data[2] == nullptr) {  // gray: neutral chroma
+                description.chromaShiftX = 1;
+                description.chromaShiftY = (fmt == AV_PIX_FMT_YUV422P || fmt == AV_PIX_FMT_YUV422P10LE ||
+                                            fmt == AV_PIX_FMT_YUV422P12LE || fmt == AV_PIX_FMT_YUV422P16LE) ? 0 : 1;
+                const uint32_t bits = (fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUV422P || fmt == AV_PIX_FMT_YUV444P) ? 8
+                                      : (fmt == AV_PIX_FMT_YUV420P10LE || fmt == AV_PIX_FMT_YUV422P10LE ||
+                                         fmt == AV_PIX_FMT_YUV444P10LE) ? 10
+                                      : (fmt == AV_PIX_FMT_YUV420P12LE || fmt == AV_PIX_FMT_YUV422P12LE ||
+                                         fmt == AV_PIX_FMT_YUV444P12LE) ? 12 : 16;
+                description.bitsPerSample = bits;
+                const size_t chromaWidth = (frame->width >> description.chromaShiftX) + ((frame->width & ((1u << description.chromaShiftX) - 1)) ? 1 : 0);
+                const size_t chromaHeight = (frame->height >> description.chromaShiftY) + ((frame->height & ((1u << description.chromaShiftY) - 1)) ? 1 : 0);
+                const size_t bytes = bits > 8 ? 2 : 1;
+                neutral_.assign(chromaWidth * chromaHeight * bytes, bits > 8 ? 0 : 0x80);
+                if (bits > 8) {
+                    const uint16_t mid = static_cast<uint16_t>(1u << (bits - 1));
+                    for (size_t i = 0; i + 1 < neutral_.size(); i += 2) {
+                        neutral_[i] = static_cast<uint8_t>(mid & 0xFF);
+                        neutral_[i + 1] = static_cast<uint8_t>(mid >> 8);
+                    }
+                }
+                planes[1] = planes[2] = neutral_.data();
+                strides[1] = strides[2] = static_cast<int>(chromaWidth * bytes);
+                return UploadPicture(description, planes, strides);
+            }
+            description.chromaShiftX = fmt == AV_PIX_FMT_YUV444P || fmt == AV_PIX_FMT_YUV444P10LE ||
+                                       fmt == AV_PIX_FMT_YUV444P12LE || fmt == AV_PIX_FMT_YUV444P16LE ? 0 : 1;
+            description.chromaShiftY = fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUV420P10LE ||
+                                       fmt == AV_PIX_FMT_YUV420P12LE || fmt == AV_PIX_FMT_YUV420P16LE ? 1 : 0;
+            description.bitsPerSample = (fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUV422P || fmt == AV_PIX_FMT_YUV444P) ? 8
+                                        : (fmt == AV_PIX_FMT_YUV420P10LE || fmt == AV_PIX_FMT_YUV422P10LE ||
+                                           fmt == AV_PIX_FMT_YUV444P10LE) ? 10
+                                        : (fmt == AV_PIX_FMT_YUV420P12LE || fmt == AV_PIX_FMT_YUV422P12LE ||
+                                           fmt == AV_PIX_FMT_YUV444P12LE) ? 12 : 16;
+            return UploadPicture(description, planes, strides);
+        }
+        // Anything else (packed yuv, nv12, gray, unknown): swscale to 8-bit planar 4:2:0.
+        swsContext_ = sws_getCachedContext(swsContext_, frame->width, frame->height, fmt, frame->width, frame->height,
+                                           AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
+        if (swsContext_ == nullptr) {
+            Fail("swscale could not start for " + std::to_string(frame->width) + "x" + std::to_string(frame->height));
+            return nullptr;
+        }
+        AVFrame* out = av_frame_alloc();
+        if (out == nullptr) {
+            Fail("a frame for swscale could not be allocated");
+            return nullptr;
+        }
+        out->width = frame->width;
+        out->height = frame->height;
+        out->format = AV_PIX_FMT_YUV420P;
+        if (av_frame_get_buffer(out, 0) < 0) {
+            av_frame_free(&out);
+            Fail("swscale's frame buffer could not be allocated");
+            return nullptr;
+        }
+        if (sws_scale_frame(swsContext_, out, frame) < 0) {
+            av_frame_free(&out);
+            Fail("swscale could not convert the picture");
+            return nullptr;
+        }
+        description.chromaShiftX = 1;
+        description.chromaShiftY = 1;
+        description.bitsPerSample = 8;
+        const uint8_t* outPlanes[3] = {out->data[0], out->data[1], out->data[2]};
+        const int outStrides[3] = {out->linesize[0], out->linesize[1], out->linesize[2]};
+        AuroraMovieSource* source = nullptr;
+        if (out->data[1] != nullptr && out->data[2] != nullptr) source = UploadPicture(description, outPlanes, outStrides);
+        av_frame_free(&out);
+        return source;
+    }
+
+    int64_t FrameIndex(int64_t pts, int64_t fallback) {
+        if (pts != AV_NOPTS_VALUE) {
+            auto it = ptsIndex_.find(pts);
+            if (it != ptsIndex_.end()) return it->second;
+        }
+        return fallback;
+    }
+
+    AVFormatContext* formatContext_ = nullptr;
+    AVCodecContext* codecContext_ = nullptr;
+    SwsContext* swsContext_ = nullptr;
+    int streamIndex_ = -1;
+    uint32_t width_ = 0, height_ = 0;
+    double fps_ = 0;
+    std::vector<Mp4Frame> frames_;
+    std::map<int64_t, int64_t> ptsIndex_;
+    size_t ptsCount_ = 0;
+    size_t keys_ = 0;
+    std::vector<uint8_t> neutral_;
+    bool hasPending_ = false;
+    const char* codecName_ = "video";
+};
+std::unique_ptr<Stream> Stream::Open(const fs::path& path, std::string& error) {
+    uint8_t header[12];
+    if (FILE* probe = OpenRead(path)) {
+        const size_t got = std::fread(header, 1, sizeof(header), probe);
+        std::fclose(probe);
+        if (got >= 4 && std::memcmp(header, "DKIF", 4) == 0) return IvfStream::OpenImpl(path, error);
+        if (got >= 8 && std::memcmp(header + 4, "ftyp", 4) == 0) {
+#ifndef OTHERM_HAVE_FFMPEG
+            error = "an mp4 movie needs ffmpeg, which this build was not configured with";
+            return nullptr;
+#else
+            return Mp4Stream::OpenImpl(path, error);
+#endif
+        }
+        error = "not an IVF or MP4 file";
+        return nullptr;
+    }
+    error = "can't open it";
+    return nullptr;
+}
 
 // One player's movie.
 struct Playing {

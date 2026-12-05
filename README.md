@@ -72,13 +72,14 @@ Redux's Classic Controller and Nunchuk support isn't needed here, as the port ha
 
 The game's movies (`movie/*.sfd` on the disc) are 640x480 at 29.97 FPS. An upscaled copy of one, made with your own
 tools from your own disc, plays in its place: put it in `UserData/movies` (Options > Textures > **Open the HD movies
-folder**) as `<name>.ivf`, named after the movie it replaces (`dm01to02.ivf` for `movie/dm01to02.sfd`). A copy is AV1
-video in an IVF file, 8 or 10 bits, at any size and frame rate: make it 16:9 (3840x2160, say) from the whole 640x480
+folder**) as `<name>.ivf` (or `<name>.mp4`, when the build found ffmpeg), named after the movie it replaces (`dm01to02.ivf`
+for `movie/dm01to02.sfd`). A copy is AV1 video in an IVF file, 8 or 10 bits, at any size and frame rate, or any video
+track ffmpeg reads (h264, hevc, av1, vp9...) in an MP4 file: make it 16:9 (3840x2160, say) from the whole 640x480
 picture, which the game shows stretched to 16:9. A copy at twice the frame rate (59.94 FPS) plays at 60 FPS, as the
 game draws movies at 30. The game still plays its own movie underneath: its sound, subtitles, timing and skipping
 are unchanged, and the copy follows it frame by frame. Options > Textures > **HD movies** turns them off.
 
-A set of copies can also be shared as a mod: a folder with a `movies` folder in it, holding the `.ivf` files.
+A set of copies can also be shared as a mod: a folder with a `movies` folder in it, holding the `.ivf` (or `.mp4`) files.
 
 ```
 Other M HD Movies/
