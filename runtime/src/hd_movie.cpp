@@ -879,7 +879,13 @@ std::string ReadName(uint32_t player) {
 // The copy to play for `movie` ("movie/dm01to02.sfd"), or empty.
 fs::path FindCopy(const std::string& movie, std::string& note) {
     const fs::path stem = fs::path(movie).stem();
-    const fs::path file = fs::path(stem).concat(".ivf");
+    const fs::path mp4File = fs::path(stem).concat(".mp4");
+    const fs::path ivfFile = fs::path(stem).concat(".ivf");
+    auto pick = [](const fs::path& dir, const fs::path& mp4, const fs::path& ivf, std::error_code& ec) -> fs::path {
+        if (fs::is_regular_file(dir / mp4, ec)) return dir / mp4;
+        if (fs::is_regular_file(dir / ivf, ec)) return dir / ivf;
+        return {};
+    };
     std::error_code ec;
     const fs::path disc = RuntimeConfigFile::ResolvedDvdRoot() / "files" / fs::path(movie);
     const std::string servedText = DVD_HLE_HostPath("/" + movie);
@@ -890,18 +896,18 @@ fs::path FindCopy(const std::string& movie, std::string& note) {
         const fs::path mods = ModInstall::Folder();
         const fs::path relative = fs::relative(served, mods, ec);
         if (!ec && !relative.empty() && relative.native()[0] != '.') {
-            const fs::path candidate = mods / *relative.begin() / "movies" / file;
-            if (fs::is_regular_file(candidate, ec)) return candidate;
+            const fs::path candidate = pick(mods / *relative.begin() / "movies", mp4File, ivfFile, ec);
+            if (!candidate.empty()) return candidate;
         }
         note = "a mod replaces it and has no copy of its own in its movies folder";
         return {};
     }
-    const fs::path own = HdMovie::Folder() / file;
-    if (fs::is_regular_file(own, ec)) return own;
+    const fs::path own = pick(HdMovie::Folder(), mp4File, ivfFile, ec);
+    if (!own.empty()) return own;
     for (const auto& mod : ModInstall::List()) {
         if (!mod.enabled) continue;
-        const fs::path candidate = ModInstall::Folder() / RuntimeConfigFile::PathFromUtf8(mod.name) / "movies" / file;
-        if (fs::is_regular_file(candidate, ec)) return candidate;
+        const fs::path candidate = pick(ModInstall::Folder() / RuntimeConfigFile::PathFromUtf8(mod.name) / "movies", mp4File, ivfFile, ec);
+        if (!candidate.empty()) return candidate;
     }
     note = "none in movies/ or an enabled mod's movies/ folder";
     return {};
@@ -1123,7 +1129,8 @@ Copies InstalledCopies() {
         size_t n = 0;
         std::error_code ec;
         for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-            if (it->path().extension() == ".ivf" && it->is_regular_file(ec)) {
+            const std::string ext = it->path().extension().string();
+            if ((ext == ".ivf" || ext == ".mp4" || ext == ".MP4") && it->is_regular_file(ec)) {
                 ++n;
                 names.insert(RuntimeConfigFile::PathToUtf8(it->path().stem()));
             }
