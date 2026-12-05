@@ -453,6 +453,7 @@ private:
     size_t keys_ = 0;
 };
 
+#if defined(OTHERM_HAVE_FFMPEG) || defined(OTHERM_FFMPEG_FOUND)
 // An MP4 file of AV1, read on a worker: ffmpeg demuxes and decodes ahead of the frame the game asks for, and jumps (from
 // the key frame at or before it) when the game asks for one far from what is decoded. MP4 copies are AV1 only, like the
 // IVF ones: the point of the container is to carry the same AV1 picture without an IVF file. The same picture hand-off
@@ -797,6 +798,7 @@ private:
     bool hasPending_ = false;
     const char* codecName_ = "video";
 };
+#endif
 std::unique_ptr<Stream> Stream::Open(const fs::path& path, std::string& error) {
     uint8_t header[12];
     if (FILE* probe = OpenRead(path)) {
