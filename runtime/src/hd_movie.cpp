@@ -453,9 +453,10 @@ private:
     size_t keys_ = 0;
 };
 
-// An MP4 file, read on a worker: ffmpeg demuxes and decodes ahead of the frame the game asks for, and jumps (from the
-// key frame at or before it) when the game asks for one far from what is decoded. Any video track works (h264, hevc,
-// av1, vp9...): the same picture hand-off to aurora applies.
+// An MP4 file of AV1, read on a worker: ffmpeg demuxes and decodes ahead of the frame the game asks for, and jumps (from
+// the key frame at or before it) when the game asks for one far from what is decoded. MP4 copies are AV1 only, like the
+// IVF ones: the point of the container is to carry the same AV1 picture without an IVF file. The same picture hand-off
+// to aurora applies.
 class Mp4Stream final : public Stream {
 public:
     ~Mp4Stream() override {
@@ -525,8 +526,9 @@ private:
         }
         const AVCodec* decoder = nullptr;
         stream->streamIndex_ = av_find_best_stream(stream->formatContext_, AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
-        if (stream->streamIndex_ < 0) {
-            error = "no video track in it";
+        if (stream->streamIndex_ < 0 || decoder == nullptr || decoder->id != AV_CODEC_ID_AV1 ||
+            stream->formatContext_->streams[stream->streamIndex_]->codecpar->codec_id != AV_CODEC_ID_AV1) {
+            error = "not an AV1 video track in it";
             return nullptr;
         }
         const AVStream* avstream = stream->formatContext_->streams[stream->streamIndex_];
@@ -538,7 +540,7 @@ private:
         AVCodecContext* context = avcodec_alloc_context3(decoder);
         if (context == nullptr || avcodec_parameters_to_context(context, avstream->codecpar) < 0 ||
             avcodec_open2(context, decoder, nullptr) < 0) {
-            error = "the video decoder could not start";
+            error = "the AV1 decoder could not start";
             return nullptr;
         }
         context->thread_count = 0;  // one per core: the game itself does little while a movie plays
