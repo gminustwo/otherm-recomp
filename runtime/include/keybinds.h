@@ -32,6 +32,9 @@ enum Action : int {
 const char* ActionName(int action);
 // "X / Space", or "None".
 std::string KeyLabel(int action);
+// The action's first key as the on-screen prompts draw it on a key cap ("X", "Shift", "Enter"), or for a mouse button
+// "mouse-left", "mouse-middle", "mouse-right", "mouse-back", "mouse-forward"; empty when unbound (button_icons.cpp).
+std::string IconLabel(int action);
 // Any of the action's keys held (false while a key is being captured, or until it is let go).
 bool Held(int action);
 

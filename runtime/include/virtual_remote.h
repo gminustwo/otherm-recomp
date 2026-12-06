@@ -63,6 +63,12 @@ struct MotionHintNames {
 };
 MotionHintNames HintNames();
 
+// aurora_set_button_icon_style's keyboard set: shown while the keyboard or mouse was used last, or with no pad.
+constexpr int kKeyboardIconStyle = 3;
+// The style of the pad in use (0 Xbox, 1 PlayStation, 2 Nintendo), -1 with none: for naming pad buttons, which the
+// shown icon set no longer says while the keyboard's is up.
+int PadStyle();
+
 // Options > Controls, the controller column: the remote controls a gamepad input can be bound to in Metroid.ini.
 // MenuAccept / MenuBack: the inputs Wii 2 and Wii 1 take while one of the game's menus is up ($menu; GitHub #37), so
 // the menus keep a comfortable accept and back whatever play uses.

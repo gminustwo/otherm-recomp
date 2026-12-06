@@ -2271,7 +2271,7 @@ std::vector<OptRow> OptionsRows(int tab) {
         using VirtualRemote::PadControl;
         using VirtualRemote::PadHotkey;
         const int keyCapture = Keybinds::Capturing();
-        const int style = std::max(0, aurora_button_icon_style());
+        const int style = std::max(0, VirtualRemote::PadStyle());  // the pad's names, also while the keyboard's set shows
         const auto padName = [style](const char* xbox, const char* playstation, const char* nintendo) {
             return std::string(style == 1 ? playstation : style == 2 ? nintendo : xbox);
         };
