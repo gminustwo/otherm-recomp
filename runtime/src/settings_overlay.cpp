@@ -54,6 +54,7 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include <cstdio>
 #include <limits>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -986,6 +987,29 @@ void InitializeRuntimeSettings() noexcept {
     Updater::Start();
     PAD_HLE_SetRumbleEnabled(g_rumbleStrength > 0);
     VirtualRemote::SetRumbleStrength(g_rumbleStrength);
+    // Tests: OTHERM_TEST_BIND="menuaccept:Button Y,menuback:Trigger R,..." binds controller cells as Options > Controls
+    // does after a press (a background test window gets no real controller); controls a, b, 1, 2, plus, minus, point,
+    // upright, menuaccept, menuback, in order. Each result goes to the log.
+    if (const char* bind = std::getenv("OTHERM_TEST_BIND")) {
+        static const std::pair<const char*, VirtualRemote::PadControl> kNames[] = {
+            {"a", VirtualRemote::PadControl::A},          {"b", VirtualRemote::PadControl::B},
+            {"1", VirtualRemote::PadControl::One},        {"2", VirtualRemote::PadControl::Two},
+            {"plus", VirtualRemote::PadControl::Plus},    {"minus", VirtualRemote::PadControl::Minus},
+            {"point", VirtualRemote::PadControl::Point},  {"upright", VirtualRemote::PadControl::Upright},
+            {"menuaccept", VirtualRemote::PadControl::MenuAccept}, {"menuback", VirtualRemote::PadControl::MenuBack}};
+        std::stringstream items(bind);
+        for (std::string item; std::getline(items, item, ',');) {
+            const size_t colon = item.find(':');
+            if (colon == std::string::npos) continue;
+            const std::string name = item.substr(0, colon), input = item.substr(colon + 1);
+            for (const auto& [key, control] : kNames) {
+                if (name != key) continue;
+                std::string error;
+                const bool ok = VirtualRemote::BindPad(control, input, error);
+                RT_LOGF(RT_TAG_RUNTIME, "[test] bind %s to %s: %s\n", key, input.c_str(), ok ? "ok" : error.c_str());
+            }
+        }
+    }
     InputBindings::Reload();
     controller_mapping_wizard::LoadPersistedMappings();
     ApplyConfiguredMappings();
@@ -2303,6 +2327,14 @@ std::vector<OptRow> OptionsRows(int tab) {
               "Hold it with A (" + VirtualRemote::PadLabel(PadControl::A) + ") to refill missiles, and energy when it runs low.");
         table("Pause (+)", padCell(PadControl::Plus), keyCell(Keybinds::kPlus));
         table("Skip (-)", padCell(PadControl::Minus), keyCell(Keybinds::kMinus));
+        // GitHub #37: the menus' accept and back on their own buttons (Wii 2 and 1 there), whatever play uses.
+        const std::string menuHelp =
+            keyCapture < 0 && g_optPadBindControl < 0 && g_controlsStatus.empty()
+                ? "Only in the game's menus, whatever Jump and Fire are in play. On the keyboard the Jump keys accept "
+                  "and the Fire keys go back."
+                : std::string();
+        table("Menu accept", padCell(PadControl::MenuAccept), fixed(Keybinds::KeyLabel(Keybinds::kJump)), menuHelp);
+        table("Menu back", padCell(PadControl::MenuBack), fixed(Keybinds::KeyLabel(Keybinds::kRun)), menuHelp);
         table("Shake", fixed("None"), keyCell(Keybinds::kShake));
         table("Tilt left", fixed("None"), keyCell(Keybinds::kTiltLeft));
         table("Tilt right", fixed("None"), keyCell(Keybinds::kTiltRight));

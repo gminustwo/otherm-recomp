@@ -831,21 +831,51 @@ using WiimoteProfile::Control;
 
 std::vector<std::string> HomeInputsLocked() { return g_profile.controls[WiimoteProfile::kButtonHome].ReferencedInputs(); }
 
+// A Buttons/* line as its input in play and its input in the game's menus: one input for both, or the menu forms
+// Options writes: "X & !$menu | Y & $menu", "X & !$menu" (nothing in menus), "Y & $menu" (nothing in play). False for
+// anything else (an edited Metroid.ini).
+bool SplitMenuBinding(const std::string& text, std::string& play, std::string& menu) {
+    play.clear();
+    menu.clear();
+    if (text.find_first_not_of(" \t") == std::string::npos) return true;  // unbound
+    if (std::string one = SingleInput(text, false); !one.empty()) {
+        play = menu = one;
+        return true;
+    }
+    const std::vector<Term> terms = Terms(text);
+    if (terms.size() != 2 && terms.size() != 4) return false;
+    for (size_t i = 0; i < terms.size(); i += 2) {
+        if (terms[i].negated || terms[i].name.empty() || terms[i].name[0] == '$' || terms[i + 1].name != "$menu")
+            return false;
+        std::string& slot = terms[i + 1].negated ? play : menu;
+        if (!slot.empty()) return false;
+        slot = terms[i].name;
+    }
+    return true;
+}
+
+Control MenuLine(PadControl control) {
+    switch (control) {
+    case PadControl::A: return WiimoteProfile::kButtonA;
+    case PadControl::B: return WiimoteProfile::kButtonB;
+    case PadControl::One:
+    case PadControl::MenuBack: return WiimoteProfile::kButton1;
+    default: return WiimoteProfile::kButton2;  // Two, MenuAccept
+    }
+}
+
 std::string PadInputLocked(PadControl control) {
     const auto& text = g_profile.text;
     switch (control) {
-    case PadControl::A: return SingleInput(text[WiimoteProfile::kButtonA], false);
-    case PadControl::Two: return SingleInput(text[WiimoteProfile::kButton2], false);
+    case PadControl::A:
     case PadControl::B:
-    case PadControl::One: {
-        // One input, or the menu swap Metroid.ini uses: "X & !$menu | Y & $menu" (X outside the game's menus).
-        const std::string& t = text[control == PadControl::B ? WiimoteProfile::kButtonB : WiimoteProfile::kButton1];
-        if (std::string one = SingleInput(t, false); !one.empty()) return one;
-        const std::vector<Term> terms = Terms(t);
-        if (terms.size() == 4 && !terms[0].negated && terms[1].name == "$menu" && terms[1].negated && !terms[2].negated &&
-            terms[3].name == "$menu" && !terms[3].negated)
-            return terms[0].name;
-        return {};
+    case PadControl::One:
+    case PadControl::Two:
+    case PadControl::MenuAccept:
+    case PadControl::MenuBack: {
+        std::string play, menu;
+        if (!SplitMenuBinding(text[MenuLine(control)], play, menu)) return {};
+        return control == PadControl::MenuAccept || control == PadControl::MenuBack ? menu : play;
     }
     case PadControl::Plus:
     case PadControl::Minus: {
@@ -1026,11 +1056,17 @@ std::string PadLabel(PadControl control) {
     LoadProfileLocked();
     const std::string input = PadInputLocked(control);
     if (!input.empty()) return ShortPadLabel(input, style);
-    static constexpr Control kText[] = {WiimoteProfile::kButtonA, WiimoteProfile::kButtonB, WiimoteProfile::kButton1,
-                                        WiimoteProfile::kButton2, WiimoteProfile::kButtonPlus, WiimoteProfile::kButtonMinus,
-                                        WiimoteProfile::kTiltForward, WiimoteProfile::kTiltBackward};
+    static constexpr Control kText[] = {WiimoteProfile::kButtonA,     WiimoteProfile::kButtonB,
+                                        WiimoteProfile::kButton1,     WiimoteProfile::kButton2,
+                                        WiimoteProfile::kButtonPlus,  WiimoteProfile::kButtonMinus,
+                                        WiimoteProfile::kTiltForward, WiimoteProfile::kTiltBackward,
+                                        WiimoteProfile::kButton2,     WiimoteProfile::kButton1};
+    static_assert(std::size(kText) == static_cast<size_t>(PadControl::Count));
     const std::string& text = g_profile.text[kText[static_cast<int>(control)]];
-    return text.find_first_not_of(" \t") == std::string::npos ? "None" : "(custom)";
+    // A line Options can read but with no input for this half (nothing in menus, or nothing in play) is unbound too.
+    std::string play, menu;
+    if (text.find_first_not_of(" \t") == std::string::npos || SplitMenuBinding(text, play, menu)) return "None";
+    return "(custom)";
 }
 
 bool BindPad(PadControl control, const std::string& input, std::string& error) {
@@ -1044,35 +1080,80 @@ bool BindPad(PadControl control, const std::string& input, std::string& error) {
             return false;
         }
     }
+    const bool menuControl = control == PadControl::MenuAccept || control == PadControl::MenuBack;
     constexpr int kCount = static_cast<int>(PadControl::Count);
     std::array<std::string, kCount> now;
     for (int i = 0; i < kCount; ++i) now[static_cast<size_t>(i)] = PadInputLocked(static_cast<PadControl>(i));
+    const auto at = [&now](PadControl c) -> const std::string& { return now[static_cast<size_t>(c)]; };
+    if (menuControl) {
+        // The HOME chord, + and - act in the menus too: a menu button there would press two things at once.
+        const std::vector<std::string> home = HomeInputsLocked();
+        if (std::find(home.begin(), home.end(), input) != home.end()) {
+            error = "That one is part of Options (" + PadInputsLabel(home) + ").";
+            return false;
+        }
+        if (input == at(PadControl::Plus) || input == at(PadControl::Minus)) {
+            error = std::string("That one is ") + (input == at(PadControl::Plus) ? "Pause (+)." : "Skip (-).");
+            return false;
+        }
+        // Its line also holds the play binding: one edited by hand would lose that.
+        std::string play, menu;
+        if (!SplitMenuBinding(g_profile.text[MenuLine(control)], play, menu)) {
+            error = "Metroid.ini's " + std::string(WiimoteProfile::DolphinName(MenuLine(control))) +
+                    " line was edited by hand; \"Controller: default buttons\" puts it back first.";
+            return false;
+        }
+    }
+    // Play controls trade inputs among themselves, the two menu ones between them.
+    const auto sameGroup = [menuControl](size_t i) {
+        const bool menu = i == static_cast<size_t>(PadControl::MenuAccept) || i == static_cast<size_t>(PadControl::MenuBack);
+        return menu == menuControl;
+    };
     const size_t index = static_cast<size_t>(control);
     std::array<bool, kCount> changed{};
     for (size_t i = 0; i < now.size(); ++i) {
-        if (i != index && now[i] == input) {
+        if (i != index && sameGroup(i) && now[i] == input) {
             now[i] = now[index];  // the swap
             changed[i] = true;
         }
     }
     now[index] = input;
     changed[index] = true;
-    const auto at = [&now](PadControl c) -> const std::string& { return now[static_cast<size_t>(c)]; };
     const auto was = [&changed](PadControl c) { return changed[static_cast<size_t>(c)]; };
     std::vector<std::pair<std::string, std::string>> lines;
-    if (was(PadControl::A)) lines.push_back({"Buttons/A", Quote(at(PadControl::A))});
-    if (was(PadControl::Two)) lines.push_back({"Buttons/2", Quote(at(PadControl::Two))});
-    if (was(PadControl::B) || was(PadControl::One)) {
-        // In the game's menus B and 1 trade inputs, so the pad's "back" button stays Wii 1 (BACK) there.
-        const std::string& b = at(PadControl::B);
-        const std::string& one = at(PadControl::One);
-        if (!b.empty() && !one.empty()) {
-            lines.push_back({"Buttons/B", Quote(b) + " & !$menu | " + Quote(one) + " & $menu"});
-            lines.push_back({"Buttons/1", Quote(one) + " & !$menu | " + Quote(b) + " & $menu"});
-        } else {
-            if (was(PadControl::B)) lines.push_back({"Buttons/B", Quote(b)});
-            if (was(PadControl::One)) lines.push_back({"Buttons/1", Quote(one)});
-        }
+    if (was(PadControl::A) || was(PadControl::B) || was(PadControl::One) || was(PadControl::Two) ||
+        was(PadControl::MenuAccept) || was(PadControl::MenuBack)) {
+        // In the game's menus Wii 2 accepts and Wii 1 goes back: they take the menu inputs. A or B whose play input is
+        // one of those takes the input 2 or 1 has in play instead, so a press never does two things in a menu (the
+        // default: B goes back in menus and X, play's 1, is B there).
+        const std::string& accept = at(PadControl::MenuAccept);
+        const std::string& back = at(PadControl::MenuBack);
+        const auto inMenu = [&](PadControl c) {
+            const std::string& play = at(c);
+            std::string menu = play;
+            if (!play.empty() && play == accept) menu = at(PadControl::Two);
+            else if (!play.empty() && play == back) menu = at(PadControl::One);
+            if (menu == accept || menu == back) menu.clear();
+            return menu;
+        };
+        const auto line = [](const std::string& play, const std::string& menu) {
+            if (play == menu) return Quote(play);
+            std::string text;
+            if (!play.empty()) text = Quote(play) + " & !$menu";
+            if (!menu.empty()) text += (text.empty() ? "" : " | ") + Quote(menu) + " & $menu";
+            return text;
+        };
+        // A line this cannot read (an edited Metroid.ini) stays as it is unless its own control is being bound.
+        const auto put = [&](const char* key, Control c, bool own, std::string text) {
+            std::string play, menu;
+            if (own || SplitMenuBinding(g_profile.text[c], play, menu)) lines.push_back({key, std::move(text)});
+        };
+        put("Buttons/A", WiimoteProfile::kButtonA, was(PadControl::A), line(at(PadControl::A), inMenu(PadControl::A)));
+        put("Buttons/B", WiimoteProfile::kButtonB, was(PadControl::B), line(at(PadControl::B), inMenu(PadControl::B)));
+        put("Buttons/1", WiimoteProfile::kButton1, was(PadControl::One) || was(PadControl::MenuBack),
+            line(at(PadControl::One), back));
+        put("Buttons/2", WiimoteProfile::kButton2, was(PadControl::Two) || was(PadControl::MenuAccept),
+            line(at(PadControl::Two), accept));
     }
     const std::vector<std::string> home = HomeInputsLocked();
     const auto homeGuard = [&home](const std::string& in) {
