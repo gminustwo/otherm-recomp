@@ -64,15 +64,19 @@ struct MotionHintNames {
 MotionHintNames HintNames();
 
 // Options > Controls, the controller column: the remote controls a gamepad input can be bound to in Metroid.ini.
-enum class PadControl : int { A, B, One, Two, Plus, Minus, Point, Upright, Count };
+// MenuAccept / MenuBack: the inputs Wii 2 and Wii 1 take while one of the game's menus is up ($menu; GitHub #37), so
+// the menus keep a comfortable accept and back whatever play uses.
+enum class PadControl : int { A, B, One, Two, Plus, Minus, Point, Upright, MenuAccept, MenuBack, Count };
 // The one gamepad input (a Dolphin name, "Button Y") that drives `control`, or empty when its binding is not one
 // this can name (an edited Metroid.ini).
 std::string PadInput(PadControl control);
 // That input as the pad in use labels it ("Y", "Triangle", "LT"), "None" when unbound, "(custom)" when not one input.
 std::string PadLabel(PadControl control);
 // Binds `control` to `input` in Metroid.ini (written next to the executable, then reloaded). A control that had
-// `input` takes `control`'s old one, so no two share a button. B and 1 keep their swap in the game's menus ($menu);
-// + and - keep out of the HOME chord (Start & Back). False with `error` when the file cannot be written.
+// `input` takes `control`'s old one, so no two share a button (play controls among themselves, the two menu ones
+// between them). In the game's menus ($menu) Wii 2 and 1 take the menu accept and back; A or B whose input that is
+// takes the one 2 or 1 has in play. + and - keep out of the HOME chord (Start & Back). False with `error` when the
+// file cannot be written or the input cannot be used.
 bool BindPad(PadControl control, const std::string& input, std::string& error);
 // Puts the bindings PadControl covers (and Tilt/Angle) back to the built-in Metroid.ini's.
 bool ResetPadBindings(std::string& error);
