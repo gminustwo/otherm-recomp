@@ -2209,7 +2209,8 @@ std::vector<OptRow> OptionsRows(int tab) {
         }
         rows.push_back({"Open the cheats folder", "", [](int d) {
             if (d == 0) OpenPath(RuntimeConfigFile::PathFromUtf8(ModRuntime::CheatFolder()));
-        }, "Put Gecko codes here as a Dolphin game .ini file (R3OE01.ini); they show up after a restart."});
+        }, "Put Gecko codes here as a Dolphin game .ini file (R3OE01.ini) or as pasted from a website; they show up here "
+           "as soon as the file is saved."});
     } else if (tab == kOptMods) {
         // Before the game boots (the start screen) the mods are not read yet, so a change applies at Play.
         const std::string applies = g_launcher.active ? "Applies when you press Play." : "Applies the next time the game starts.";

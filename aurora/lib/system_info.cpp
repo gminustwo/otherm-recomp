@@ -251,7 +251,7 @@ void log_gpu_memory(uint32_t vendorId, uint32_t deviceId) {
            shared.Budget / MiB, shared.CurrentUsage / MiB);
 }
 
-void get_memory_report(AuroraMemoryReport& report) {
+static void read_memory_report(AuroraMemoryReport& report) {
   report = {};
   MEMORYSTATUSEX status{};
   status.dwLength = sizeof(status);
@@ -339,7 +339,7 @@ void LogMisc() {
 // Apple's GPUs share the system's memory: RAM only.
 void log_gpu_memory(uint32_t, uint32_t) {}
 
-void get_memory_report(AuroraMemoryReport& report) {
+static void read_memory_report(AuroraMemoryReport& report) {
   report = {};
   report.ramTotal = GetMemoryAmount();
 }
@@ -487,7 +487,7 @@ void log_gpu_memory(uint32_t vendorId, uint32_t deviceId) {
            read_number(g_amdgpuDevice / "mem_info_gtt_used") / MiB);
 }
 
-void get_memory_report(AuroraMemoryReport& report) {
+static void read_memory_report(AuroraMemoryReport& report) {
   report = {};
   std::ifstream meminfo("/proc/meminfo");
   for (std::string line; std::getline(meminfo, line);) {
@@ -537,8 +537,22 @@ void LogMisc() {
 
 void log_gpu_memory(uint32_t, uint32_t) {}
 
-void get_memory_report(AuroraMemoryReport& report) { report = {}; }
+static void read_memory_report(AuroraMemoryReport& report) { report = {}; }
 #endif
+
+// AURORA_TEST_GPU_MEMORY="<dedicated MiB>,<shared MiB>[,<dedicated used MiB>,<shared used MiB>]" (tests): reports
+// a GPU of that size, e.g. a laptop's integrated graphics (GitHub #45) on a PC with a large card.
+void get_memory_report(AuroraMemoryReport& report) {
+  read_memory_report(report);
+  if (const char* test = std::getenv("AURORA_TEST_GPU_MEMORY"); test != nullptr && test[0] != '\0') {
+    unsigned long long mib[4] = {};
+    std::sscanf(test, "%llu,%llu,%llu,%llu", &mib[0], &mib[1], &mib[2], &mib[3]);
+    report.gpuDedicatedLimit = mib[0] * MiB;
+    report.gpuSharedLimit = mib[1] * MiB;
+    report.gpuDedicatedUsed = mib[2] * MiB;
+    report.gpuSharedUsed = mib[3] * MiB;
+  }
+}
 
 } // namespace aurora
 
