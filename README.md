@@ -41,12 +41,14 @@ them in place.
   disc. Voices and subtitles change while you play; the text language, and Japanese subtitles when the Japanese font
   isn't loaded, apply at the next start (Options says so in amber).
 - **Controls**: any controller through a Dolphin Wii Remote profile (`Metroid.ini`), rebinding from Options, rumble,
-  the mouse as the Wii pointer, real Wii Remotes over Bluetooth.
+  the mouse as the Wii pointer, real Wii Remotes over Bluetooth. The game's button prompts show the buttons of the
+  controller you use (Xbox, PlayStation or Nintendo), or your keys and mouse buttons.
 - **Textures**: Dolphin-style texture packs, with optional prefetch.
 - **HD movies**: an upscaled copy of a movie plays in place of the game's 640x480 one, at any resolution and frame
   rate (a 60 FPS copy plays at 60 FPS). See [HD movies](#hd-movies).
 - **Saves**: imports your Dolphin save.
-- **Cheats**: infinite energy and missiles, 360-degree movement, a minimap that faces north, and Gecko codes.
+- **Cheats**: infinite energy and missiles, 360-degree movement, a minimap that faces north, and Gecko codes (a
+  Dolphin game .ini, or codes as pasted from a website, in the cheats folder; Options > Cheats shows them once saved).
 - **Mods**: Riivolution packs and [Other M Redux](#mods), dropped into the mods folder as they are downloaded.
 - **Discord status**: while the Discord app runs on the same PC, your profile shows Other M, the area you are in
   (Main Sector, Sector 1 and so on), whether a cutscene or movie is playing, and the time played. Options > Game >
@@ -198,8 +200,9 @@ in). With an Xbox-style pad, or the Steam Deck's own controls:
 | Hold RT | point at the screen (first-person view) |
 | LT | tilt the remote back |
 
-In the game's menus X and B swap, so B goes back. Any Dolphin Wii Remote profile works the same way: put it next to
-the game as `Metroid.ini`, or point `OTHERM_WIIMOTE_PROFILE` at it.
+In the game's menus A accepts and B goes back (X and B swap there); **Menu accept** and **Menu back** in Options >
+Controls put them on other buttons, for the menus only. Any Dolphin Wii Remote profile works the same way: put it next
+to the game as `Metroid.ini`, or point `OTHERM_WIIMOTE_PROFILE` at it.
 
 **First-person aim sensitivity** (Options > Controls) sets how far a small push of the stick moves the pointer in
 first-person view: below 100% aiming near the middle is finer, and a full push still reaches the screen's edge, where
@@ -210,6 +213,8 @@ shakes, Q and E tilt, Enter or Esc is + and - or Tab is -; Options > Controls ch
 Controls > Mouse aims the Wii pointer, on by default), hold the right button to point at the screen (first-person
 view); the left button is then A and the middle button B. Every cell of the keyboard column also takes a mouse button,
 the side buttons included, so the pointing button, fast-forward or any of the game's buttons can be on the mouse.
+While you play with the keyboard, or with no controller connected, the game's button prompts show your keys (and a
+mouse for a mouse button); they follow whichever you used last.
 
 ## Reporting a problem
 
@@ -233,8 +238,9 @@ report one problem per issue. What to have at hand:
     it)
   - Mac: `~/Library/Application Support/OtherMRecompiled/Logs`
 
-  It lists your settings and what the game was doing in a slow frame, a freeze or a crash. It also shows folder
-  paths, which can include your user name: edit those out if you like.
+  It lists your settings, your graphics card's memory, and what the game was doing in a slow frame, a freeze or a
+  crash. Folders in your home folder show as `%USERPROFILE%` (Windows) or `~` (Linux, Mac), so it names no account:
+  attach it as it is.
 - **Your setup**: the controller (and whether Steam starts the game), your display, aspect ratio and frame rate, a
   texture pack if you use one, your CPU and graphics card.
 - **A screenshot or a short video** for anything you can see.

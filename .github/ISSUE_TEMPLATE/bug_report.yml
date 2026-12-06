@@ -60,7 +60,7 @@ body:
         - **Windows**: `UserData\Logs` next to `MetroidOtherM.exe`
         - **Android**: `Logs` in `Android/data/io.github.gminustwo.otherm/files` (connect the device to a PC over USB to copy it)
 
-        It lists your settings and what the game was doing in a slow frame, a freeze or a crash. It also shows folder paths, which can include your user name: edit those out if you like.
+        It lists your settings, your graphics card's memory, and what the game was doing in a slow frame, a freeze or a crash. Folders in your home folder show as %USERPROFILE% (Windows) or ~ (Linux, Mac), so it names no account: attach it as it is (from v1.0.3 on).
       placeholder: "Drop console.log here"
     validations:
       required: true
