@@ -2,6 +2,7 @@
 
 #include "../internal.hpp"
 #include "../gx/gx.hpp"
+#include "../system_info.hpp"
 #include "../webgpu/gpu.hpp"
 #include "dds_io.hpp"
 #include "frame_costs.hpp"
@@ -123,7 +124,37 @@ std::vector<std::filesystem::path> s_extraRoots;
 std::atomic<size_t> s_indexedCount{0};
 std::atomic<size_t> s_loadedCount{0};
 uint64_t s_replacementCacheBytes = 0;
-constexpr uint64_t kReplacementCacheBudgetBytes = 4294967296; // 4GB, reasonable for modern hardware?
+constexpr uint64_t kReplacementCacheMaxBytes = uint64_t{4} << 30;
+
+// Whether the GPU has little memory of its own (integrated graphics, a Steam Deck): then the system memory it shares
+// is what fills up.
+bool gpu_memory_is_shared(const AuroraMemoryReport& report) noexcept {
+  return report.gpuDedicatedLimit != 0 && report.gpuDedicatedLimit <= (uint64_t{1} << 30);
+}
+
+// How many bytes of texture-pack textures stay on the GPU, picked once from what it may use (GitHub #45: a fixed 4 GB
+// on a laptop's integrated graphics, which the OS let use about 3 GB, ran it out of memory with a 14,316-texture HD pack
+// and the game stopped making its own textures). A dedicated GPU keeps half of its budget for them, shared memory a
+// third (the game, the desktop and the OS live in it too), at most 4 GB either way; without figures (macOS, Android,
+// NVIDIA on Linux) a quarter of the RAM.
+uint64_t replacement_cache_budget() noexcept {
+  static const uint64_t budget = [] {
+    AuroraMemoryReport report{};
+    get_memory_report(report);
+    const bool shared = gpu_memory_is_shared(report);
+    const uint64_t gpu = shared ? report.gpuDedicatedLimit + report.gpuSharedLimit : report.gpuDedicatedLimit;
+    const uint64_t share = gpu != 0 ? (shared ? gpu / 3 : gpu / 2) : report.ramTotal / 4;
+    const uint64_t chosen = share != 0 ? std::clamp(share, uint64_t{256} << 20, kReplacementCacheMaxBytes)
+                                       : kReplacementCacheMaxBytes;
+    Log.info("texture packs: up to {} MiB of replacement textures kept on the GPU ({})", chosen >> 20,
+             gpu != 0 ? fmt::format("{} of the {} MiB it may use{}", shared ? "a third" : "half", gpu >> 20,
+                                    shared ? ", shared with the system" : "")
+             : report.ramTotal != 0 ? fmt::format("a quarter of the {} MiB of RAM", report.ramTotal >> 20)
+                                    : std::string("its memory is not known here"));
+    return chosen;
+  }();
+  return budget;
+}
 constexpr uint64_t kReplacementWildcardTextureHash = 0xFFFFFFFFFFFFFFFFull;
 constexpr uint64_t kReplacementWildcardTlutHash = 0xFFFFFFFFFFFFFFFEull;
 
@@ -626,8 +657,35 @@ void touch_cached_replacement(decltype(s_replacementCache)::iterator it) noexcep
   }
 }
 
+// The GPU's memory nearly full (over 90% of what it may use, checked at most twice a second while textures come in):
+// the cache gives up its oldest quarter, whatever its own budget says, so the game's own textures still fit.
+uint64_t replacement_cache_limit_now() noexcept {
+  uint64_t limit = replacement_cache_budget();
+  static auto s_checked = std::chrono::steady_clock::time_point{};
+  static auto s_logged = std::chrono::steady_clock::time_point{};
+  const auto now = std::chrono::steady_clock::now();
+  if (now - s_checked < std::chrono::milliseconds(500)) return limit;
+  s_checked = now;
+  AuroraMemoryReport report{};
+  get_memory_report(report);
+  const bool shared = gpu_memory_is_shared(report);
+  const uint64_t used = shared ? report.gpuDedicatedUsed + report.gpuSharedUsed : report.gpuDedicatedUsed;
+  const uint64_t room = shared ? report.gpuDedicatedLimit + report.gpuSharedLimit : report.gpuDedicatedLimit;
+  if (room == 0 || used * 10 <= room * 9) return limit;
+  // Not below 256 MiB: when other programs fill the GPU, an empty cache would only reload the pack from disk all along.
+  limit = std::min(limit, std::max(s_replacementCacheBytes - s_replacementCacheBytes / 4, uint64_t{256} << 20));
+  if (now - s_logged > std::chrono::seconds(60)) {
+    s_logged = now;
+    Log.warn("texture packs: GPU memory nearly full ({} of {} MiB): dropping the oldest replacement textures ({} MiB "
+             "kept)",
+             used >> 20, room >> 20, limit >> 20);
+  }
+  return limit;
+}
+
 void evict_replacement_cache_if_needed() noexcept {
-  while (s_replacementCacheBytes > kReplacementCacheBudgetBytes && !s_replacementLru.empty()) {
+  const uint64_t limit = replacement_cache_limit_now();
+  while (s_replacementCacheBytes > limit && !s_replacementLru.empty()) {
     const RuntimeTextureKey key = s_replacementLru.back();
     s_replacementLru.pop_back();
 
