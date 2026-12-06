@@ -66,6 +66,8 @@
 #include "frame_input.h"
 #include "det_clock.h"
 #include "game_folder.h"
+#include "log_privacy.h"
+#include "memory_report.h"
 #include "mod_runtime.h"
 #include "mod_install.h"
 #include "hd_movie.h"
@@ -334,9 +336,37 @@ void WriteProcessTranscriptChunk(ProcessTranscriptState& state, const char* data
 
 void PumpTranscriptPipe(ProcessTranscriptState& state, int readFd, int mirrorFd) {
     std::array<char, 4096> buffer{};
+    // The home folder never reaches the log, nor wherever stderr went before (log_privacy.h).
+    LogPrivacy::StreamFilter privacy;
 #if defined(__ANDROID__)
     std::string pending;  // logcat takes whole lines
 #endif
+    const auto pass = [&](const std::string& text) {
+        if (mirrorFd >= 0) {
+            size_t offset = 0;
+            while (offset < text.size()) {
+#if defined(_WIN32)
+                const int written = _write(mirrorFd, text.data() + offset, static_cast<unsigned int>(text.size() - offset));
+#else
+                const ssize_t written = ::write(mirrorFd, text.data() + offset, text.size() - offset);
+#endif
+                if (written <= 0) {
+                    break;
+                }
+                offset += static_cast<size_t>(written);
+            }
+        }
+
+        WriteProcessTranscriptChunk(state, text.data(), text.size());
+#if defined(__ANDROID__)
+        // Android sends stderr nowhere: the lines go to logcat too (adb logcat -s OtherM).
+        pending.append(text);
+        for (size_t end; (end = pending.find('\n')) != std::string::npos; pending.erase(0, end + 1)) {
+            pending[end] = '\0';
+            __android_log_write(ANDROID_LOG_INFO, "OtherM", pending.c_str());
+        }
+#endif
+    };
     for (;;) {
 #if defined(_WIN32)
         const int bytesRead = _read(readFd, buffer.data(), static_cast<unsigned int>(buffer.size()));
@@ -346,36 +376,9 @@ void PumpTranscriptPipe(ProcessTranscriptState& state, int readFd, int mirrorFd)
         if (bytesRead <= 0) {
             break;
         }
-
-        if (mirrorFd >= 0) {
-            size_t offset = 0;
-            while (offset < static_cast<size_t>(bytesRead)) {
-#if defined(_WIN32)
-                const int written = _write(mirrorFd,
-                                           buffer.data() + offset,
-                                           static_cast<unsigned int>(static_cast<size_t>(bytesRead) - offset));
-#else
-                const ssize_t written = ::write(mirrorFd,
-                                                buffer.data() + offset,
-                                                static_cast<size_t>(bytesRead) - offset);
-#endif
-                if (written <= 0) {
-                    break;
-                }
-                offset += static_cast<size_t>(written);
-            }
-        }
-
-        WriteProcessTranscriptChunk(state, buffer.data(), static_cast<size_t>(bytesRead));
-#if defined(__ANDROID__)
-        // Android sends stderr nowhere: the lines go to logcat too (adb logcat -s OtherM).
-        pending.append(buffer.data(), static_cast<size_t>(bytesRead));
-        for (size_t end; (end = pending.find('\n')) != std::string::npos; pending.erase(0, end + 1)) {
-            pending[end] = '\0';
-            __android_log_write(ANDROID_LOG_INFO, "OtherM", pending.c_str());
-        }
-#endif
+        pass(privacy.Feed(std::string_view(buffer.data(), static_cast<size_t>(bytesRead))));
     }
+    pass(privacy.Finish());
 }
 
 #if defined(_WIN32)
@@ -535,7 +538,7 @@ void InitializeProcessTranscript(int argc, char** argv) {
             if (i != 0) {
                 state.file << ' ';
             }
-            state.file << argv[i];
+            state.file << LogPrivacy::Hide(argv[i]);
         }
         state.file << "\n";
         state.file.flush();
@@ -773,10 +776,12 @@ void WriteFatalLogImpl(std::string_view reason, std::string_view extraDetails = 
     std::string fileName = "crash_";
     fileName.append(reason);
     fileName.append(".txt");
-    std::ofstream out(runDirectory / fileName, std::ios::out | std::ios::trunc);
-    if (!out) {
+    std::ofstream file(runDirectory / fileName, std::ios::out | std::ios::trunc);
+    if (!file) {
         return;
     }
+    // Written whole at the end, without the home folder (log_privacy.h): stack traces name module paths.
+    std::ostringstream out;
 
     const auto now = std::chrono::system_clock::now();
     const auto nowSecs = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
@@ -792,6 +797,8 @@ void WriteFatalLogImpl(std::string_view reason, std::string_view extraDetails = 
         out << "[runtime] guest jump target: 0x" << std::hex << std::uppercase
             << *missingGuestTarget << std::dec << std::endl;
     }
+    // An out-of-memory stop (a GPU texture that could not be made, GitHub #45) shows here as a full GPU or RAM.
+    out << "[runtime] memory: " << MemoryReport::Describe() << std::endl;
 
     const CpuContext* cpu = TryGetCpuContext();
     if (!cpu) {
@@ -815,7 +822,8 @@ void WriteFatalLogImpl(std::string_view reason, std::string_view extraDetails = 
         SystemBridge::WriteGuestMemorySnapshot(out, runDirectory / "mem1.bin");
     }
 
-    out.flush();
+    file << LogPrivacy::Hide(out.str());
+    file.flush();
     RT_LOG(RT_TAG_RUNTIME) << "crash artifacts written to "
                            << RuntimeConfigFile::PathToUtf8(runDirectory) << std::endl;
 }
