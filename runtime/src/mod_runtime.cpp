@@ -15,6 +15,7 @@
 #include <iterator>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <cstdio>
 #include <fstream>
@@ -98,6 +99,8 @@ struct Gecko {
 std::mutex g_cheatMutex;
 std::vector<Gecko> g_codes;
 std::set<std::string> g_enabled;  // names switched on
+bool g_codesChanged = false;  // the cheats that are on changed: the game's code goes back before they run again
+std::string g_cheatStamp;     // the cheats folder as LoadCheats read it (CheatFolderStamp)
 
 fs::path CheatDir() { return RuntimeConfigFile::ApplicationDataDirectory() / "cheats"; }
 
@@ -253,6 +256,9 @@ void RunGecko(const Gecko& code, Read32Fn read32Memory, WriteFn writeMemory, Gec
     }
 }
 
+// A Dolphin game .ini's [Gecko] codes ("$Name", "*note" and "XXXXXXXX YYYYYYYY" lines; [Gecko_Enabled] "$Name" turns
+// one on). Codes copied from a website usually come without the [Gecko] header or the "$" (GitHub #39): lines before
+// any section count as [Gecko], and there a line that is neither code nor note nor comment names the next code.
 void LoadCheatFile(const fs::path& path, const std::string& source) {
     std::ifstream in(path);
     std::string line, section;
@@ -260,24 +266,31 @@ void LoadCheatFile(const fs::path& path, const std::string& source) {
     std::vector<Gecko> codes;
     while (std::getline(in, line)) {
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        line.erase(0, line.find_first_not_of(" \t"));
         if (line.empty()) continue;
-        if (line.front() == '[') {
+        if (line.front() == '[' && line.back() == ']') {
             section = line;
             continue;
         }
         if (section == "[Gecko_Enabled]" && line.front() == '$') {
             defaults.insert(line.substr(1));
-        } else if (section == "[Gecko]") {
-            if (line.front() == '$') {
-                codes.push_back({});
-                codes.back().name = line.substr(1);
-            } else if (!codes.empty() && line.front() == '*') {
+        } else if (section == "[Gecko]" || section.empty()) {
+            unsigned a = 0, v = 0;
+            char extra = 0;
+            if (line.front() == '#' || line.front() == ';') continue;  // a comment
+            if (line.front() == '*') {
+                if (codes.empty()) continue;
                 if (!codes.back().note.empty()) codes.back().note += ' ';
                 codes.back().note += line.substr(1);
-            } else if (!codes.empty()) {
-                unsigned a = 0, v = 0;
-                char extra = 0;
-                if (std::sscanf(line.c_str(), "%8x %8x%c", &a, &v, &extra) == 2) codes.back().lines.emplace_back(a, v);
+            } else if (std::sscanf(line.c_str(), "%8x %8x%c", &a, &v, &extra) == 2) {
+                if (codes.empty()) {  // code lines with no name: the file's
+                    codes.push_back({});
+                    codes.back().name = RuntimeConfigFile::PathToUtf8(path.stem());
+                }
+                codes.back().lines.emplace_back(a, v);
+            } else {
+                codes.push_back({});
+                codes.back().name = line.front() == '$' ? line.substr(1) : line;
             }
         }
     }
@@ -299,10 +312,33 @@ void LoadCheatFile(const fs::path& path, const std::string& source) {
     }
 }
 
+// The cheats folder's code files with their sizes and times (CheatCodes reloads when it changes).
+std::string CheatFolderStamp() {
+    std::error_code ec;
+    std::vector<std::string> entries;
+    for (const auto& entry : fs::directory_iterator(CheatDir(), ec)) {
+        const auto ext = entry.path().extension().string();
+        if ((ext != ".ini" && ext != ".txt") || entry.path().filename() == "enabled.txt") continue;
+        std::error_code itemEc;
+        const long long time = static_cast<long long>(fs::last_write_time(entry.path(), itemEc).time_since_epoch().count());
+        entries.push_back(RuntimeConfigFile::PathToUtf8(entry.path().filename()) + "|" + std::to_string(time) + "|" +
+                          std::to_string(fs::file_size(entry.path(), itemEc)));
+    }
+    std::sort(entries.begin(), entries.end());
+    std::string stamp;
+    for (const std::string& e : entries) stamp += e + "\n";
+    return stamp;
+}
+
 void LoadCheats() {
+    const std::string stamp = CheatFolderStamp();
     std::lock_guard<std::mutex> lock(g_cheatMutex);
-    g_codes.clear();
+    g_cheatStamp = stamp;
+    // Again while playing (Options > Cheats): the codes a mod's main.dol brings (loaded once at boot) stay.
+    g_codes.erase(std::remove_if(g_codes.begin(), g_codes.end(), [](const Gecko& code) { return !code.fromMain; }),
+                  g_codes.end());
     g_enabled.clear();
+    g_codesChanged = true;  // the game's code goes back before the codes run again
     std::error_code ec;
     fs::create_directories(CheatDir(), ec);
     std::vector<std::pair<fs::path, std::string>> files;
@@ -469,8 +505,6 @@ void WriteGame(uint32_t at, uint32_t size, uint32_t value) {
     if (IsCode(at)) CodePatches::Write(at, size, value);
     WriteSafe(at, size, value);
 }
-
-bool g_codesChanged = false;  // the cheats that are on changed: the game's code goes back before they run again
 
 // ---- what a mod's main.dol and game.rel bring ----
 struct DolImage {
@@ -936,6 +970,22 @@ void Frame(CpuContext* cpu) {
 }
 
 std::vector<CheatCode> CheatCodes() {
+    // Options > Cheats asks every frame it shows: at most once a second, a file added to the cheats folder, changed or
+    // removed since the codes were loaded loads them again, so a code saved there shows up without a restart (#39).
+    static auto s_checked = std::chrono::steady_clock::time_point{};
+    if (const auto now = std::chrono::steady_clock::now(); now - s_checked > std::chrono::seconds(1)) {
+        s_checked = now;
+        const std::string stamp = CheatFolderStamp();
+        bool changed;
+        {
+            std::lock_guard<std::mutex> lock(g_cheatMutex);
+            changed = stamp != g_cheatStamp;
+        }
+        if (changed) {
+            RT_LOGF(RT_TAG_RUNTIME, "cheats: the cheats folder changed: loading the codes again\n");
+            LoadCheats();
+        }
+    }
     std::lock_guard<std::mutex> lock(g_cheatMutex);
     std::vector<CheatCode> out;
     for (const auto& code : g_codes)
