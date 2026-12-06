@@ -81,12 +81,12 @@ struct ReplacementIndexEntry {
 absl::flat_hash_map<RuntimeTextureKey, ReplacementIndexEntry> s_replacementIndex;
 // <UserData>/button_icons/<style>: per-controller button prompts, looked up before everything else.
 // The last, "common", applies whatever the style (also with none): looked up after the style's own set.
-constexpr const char* kButtonIconStyles[] = {"xbox", "playstation", "nintendo", "common"};
-constexpr int kCommonIcons = 3;
-std::array<absl::flat_hash_map<RuntimeTextureKey, ReplacementIndexEntry>, 4> s_buttonIconIndex;
+constexpr const char* kButtonIconStyles[] = {"xbox", "playstation", "nintendo", "keyboard", "common"};
+constexpr int kCommonIcons = 4;
+std::array<absl::flat_hash_map<RuntimeTextureKey, ReplacementIndexEntry>, kCommonIcons + 1> s_buttonIconIndex;
 // Metroid: Other M: <style>/menu/, the pictures that differ while a game menu is up (its controls are remapped there,
 // see Metroid.ini's $menu); looked up before the style's own.
-std::array<absl::flat_hash_map<RuntimeTextureKey, ReplacementIndexEntry>, 3> s_buttonIconMenuIndex;
+std::array<absl::flat_hash_map<RuntimeTextureKey, ReplacementIndexEntry>, kCommonIcons> s_buttonIconMenuIndex;
 std::atomic<int> s_buttonIconStyle{-1};
 std::atomic<bool> s_buttonIconMenu{false};
 std::atomic<bool> s_buttonIconStyleChanged{false};
@@ -668,7 +668,7 @@ void index_button_icons(const std::filesystem::path& userPath) noexcept {
     Log.info("Button icons '{}': {} textures, {} for menus", kButtonIconStyles[style], s_buttonIconIndex[style].size(),
              style < s_buttonIconMenuIndex.size() ? s_buttonIconMenuIndex[style].size() : 0);
   }
-  // OTHERM_BUTTON_ICONS=xbox|playstation|nintendo pins a set (tests; scripted input never reaches the gamepad code).
+  // OTHERM_BUTTON_ICONS=xbox|playstation|nintendo|keyboard pins a set (tests; scripted input never reaches the gamepad code).
   // "<style>@<frame>" keeps the game's own icons until that presented frame, as when a pad connects late.
   if (const char* forced = std::getenv("OTHERM_BUTTON_ICONS")) {
     const std::string_view text(forced);

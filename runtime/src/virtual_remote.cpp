@@ -108,6 +108,10 @@ std::mutex g_mutex;
 std::array<PADStatus, PAD_MAX_CONTROLLERS> g_pads{};
 uint64_t g_padsReadNs = 0;
 bool g_keyboardOnAPort = false;
+// The button prompts' device (g_mutex): the keyboard and mouse were used after the last pad press (Sample sets it,
+// ProfileIntent clears it on a pad press). g_padStyle: the pad's style for PadStyle().
+bool g_keyboardLast = false;
+std::atomic<int> g_padStyle{-1};
 std::array<Motion, PAD_MAX_CONTROLLERS> g_motion{};
 std::array<bool, PAD_MAX_CONTROLLERS> g_announced{};
 WiimoteProfile::Profile g_profile;
@@ -498,14 +502,33 @@ Intent ProfileIntent() {
     intent.move[1] = state.dpad[3] - state.dpad[2];
     if (OthermMove::Enabled()) RoundDpad(intent);
 
-    // On-screen button prompts follow the pad last pressed (else the first one); none = the game's own icons.
+    // On-screen button prompts follow the device last pressed: a pad (its kind; before any press the first one), or the
+    // keyboard and mouse (Sample), which is also the set with no pad at all (GitHub #10, #44). A real Wii Remote as
+    // player 1 keeps the game's own icons.
     static int s_lastPressedStyle = -1;
     for (SDL_Gamepad* pad : pads) {
         const auto one = [pad, &read](const std::string& name) { return read(pad, name); };
-        if (WiimoteProfile::Evaluate(g_profile, one).buttons != 0) s_lastPressedStyle = StyleFor(pad);
+        if (WiimoteProfile::Evaluate(g_profile, one).buttons != 0) {
+            s_lastPressedStyle = StyleFor(pad);
+            g_keyboardLast = false;
+        }
     }
     if (pads.empty()) s_lastPressedStyle = -1;
-    aurora_set_button_icon_style(s_lastPressedStyle >= 0 ? s_lastPressedStyle : pads.empty() ? -1 : StyleFor(pads[0]));
+    const int padStyle = s_lastPressedStyle >= 0 ? s_lastPressedStyle : pads.empty() ? -1 : StyleFor(pads[0]);
+    g_padStyle.store(padStyle, std::memory_order_relaxed);
+    using WiiRemoteInput::Kind;
+    const Kind playerOne = WiiRemoteInput::KindForPort(0);
+    const bool realRemote = playerOne == Kind::Remote || playerOne == Kind::RemoteWithNunchuk ||
+                            playerOne == Kind::RemoteWithClassic;
+    const int iconStyle = realRemote ? -1 : g_keyboardLast || padStyle < 0 ? kKeyboardIconStyle : padStyle;
+    static int s_loggedStyle = -2;
+    if (iconStyle != s_loggedStyle) {
+        s_loggedStyle = iconStyle;
+        static constexpr const char* kNames[] = {"Xbox", "PlayStation", "Nintendo", "keyboard and mouse"};
+        RT_LOGF(RT_TAG_CONFIG, "[input] frame %u: button prompts for %s\n", unsigned(VI_HLE_PresentedFrames()),
+                iconStyle < 0 ? "the Wii Remote (the game's own)" : kNames[iconStyle]);
+    }
+    aurora_set_button_icon_style(iconStyle);
     return intent;
 }
 
@@ -760,10 +783,12 @@ MotionHintNames HintNames() {
         return names;
     }
     // The pad in use (its button pictures); before the first remote read (the game reads its messages at boot) the
-    // first gamepad connected. -1 with none.
+    // first gamepad connected. -1 with none, or while the keyboard's set is shown: then the keys' names.
     int style = aurora_button_icon_style();
-    if (style < 0 && !PadScript().empty()) style = StyleFor(nullptr);
-    if (style < 0) {
+    const bool keyboardShown = style == kKeyboardIconStyle;
+    if (keyboardShown) style = -1;
+    if (style < 0 && !keyboardShown && !PadScript().empty()) style = StyleFor(nullptr);
+    if (style < 0 && !keyboardShown) {
         int count = 0;
         SDL_JoystickID* ids = SDL_GetGamepads(&count);
         for (int i = 0; ids != nullptr && i < count && style < 0; ++i) {
@@ -1049,9 +1074,10 @@ std::string ProfileText() {
     return WiimoteProfile::kDefaultOtherMProfile;
 }
 
+int PadStyle() { return g_padStyle.load(std::memory_order_relaxed); }
+
 std::string PadLabel(PadControl control) {
-    int style = aurora_button_icon_style();
-    if (style < 0) style = 0;
+    const int style = std::max(0, PadStyle());
     std::lock_guard<std::mutex> lock(g_mutex);
     LoadProfileLocked();
     const std::string input = PadInputLocked(control);
@@ -1216,7 +1242,7 @@ bool ResetPadBindings(std::string& error) {
 }
 
 std::string PadInputsLabel(const std::vector<std::string>& inputs) {
-    const int style = std::max(0, aurora_button_icon_style());
+    const int style = std::max(0, PadStyle());
     const std::vector<std::string>& order = CaptureInputs();
     const auto rank = [&order](const std::string& name) { return std::find(order.begin(), order.end(), name) - order.begin(); };
     std::vector<std::string> sorted = inputs;  // as held or as written in Config.toml: named in CaptureInputs' order
@@ -1259,7 +1285,7 @@ bool SetHotkey(PadHotkey hotkey, const std::vector<std::string>& inputs, std::st
     if (inputs.size() == 1) {
         // On its own, an input that already does something would stop doing it (the chord keeps it from the game).
         const std::string& input = inputs[0];
-        const std::string label = ShortPadLabel(input, std::max(0, aurora_button_icon_style()));
+        const std::string label = ShortPadLabel(input, std::max(0, PadStyle()));
         bool used = input == "Shoulder L";  // the port's: skip a movie (fast-forward's chord is in g_hotkeys)
         for (int c = 0; c < WiimoteProfile::kControlCount && !used; ++c) {
             const std::vector<std::string> names = g_profile.controls[static_cast<size_t>(c)].ReferencedInputs();
@@ -1544,7 +1570,11 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
     if (chan == 0) {
         LoadProfileLocked();
         if (!g_keyboardOnAPort) {
-            merge(KeyboardIntent());
+            const Intent keys = KeyboardIntent();
+            // Any key or mouse button of an action: the prompts show the keyboard's set (ProfileIntent).
+            if (keys.buttons != 0 || keys.shake || keys.tilt != 0.0f || Keybinds::Held(Keybinds::kPoint))
+                g_keyboardLast = true;
+            merge(keys);
         }
         static Intent s_profile;
         if (gate) s_profile = ProfileIntent();

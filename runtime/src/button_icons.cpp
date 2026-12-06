@@ -6,6 +6,7 @@
 // tool's output on 2026-11-23: the same 57 file names, mean differences of 0.1-3 out of 255 per picture.
 #include "button_icons.h"
 
+#include "keybinds.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 #include "virtual_remote.h"
@@ -43,7 +44,7 @@ namespace {
 namespace fs = std::filesystem;
 
 // Bump when the pictures change: every set is drawn again at the next start.
-constexpr int kDrawingVersion = 1;
+constexpr int kDrawingVersion = 2;  // 2: the keyboard's set (GitHub #10)
 
 // ---- Pictures ----------------------------------------------------------------------------------------------------
 
@@ -112,6 +113,10 @@ void RoundedRectOutline(Image& img, double x0, double y0, double x1, double y1, 
         return InRoundedRect(x, y, x0, y0, x1, y1, radius) &&
                !InRoundedRect(x, y, x0 + width, y0 + width, x1 - width, y1 - width, radius - width);
     });
+}
+
+void FillRoundedRect(Image& img, double x0, double y0, double x1, double y1, double radius, const Colour& c) {
+    Fill(img, x0, y0, x1, y1, c, [&](double x, double y) { return InRoundedRect(x, y, x0, y0, x1, y1, radius); });
 }
 
 // A wide line with flat ends (Pillow's polygon around the segment).
@@ -183,6 +188,21 @@ const Font& BoldFont() {
 
 // `text` centred on (cx, cy) as Pillow's anchor "mm" places it (half the advance width; the middle between ascender
 // and descender), `stroke` pixels of outline around each letter in the same colour.
+// How wide DrawText draws `text` at `size` (its advances and kerning); 0 without a font.
+double TextWidth(const std::string& text, int size) {
+    const Font& font = BoldFont();
+    if (!font.ok) return 0;
+    const float scale = stbtt_ScaleForMappingEmToPixels(&font.info, float(size));
+    double advance = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        int adv = 0, lsb = 0;
+        stbtt_GetCodepointHMetrics(&font.info, text[i], &adv, &lsb);
+        advance += adv * scale;
+        if (i + 1 < text.size()) advance += scale * stbtt_GetCodepointKernAdvance(&font.info, text[i], text[i + 1]);
+    }
+    return advance;
+}
+
 bool DrawText(Image& img, double cx, double cy, const std::string& text, int size, const Colour& c, int stroke) {
     const Font& font = BoldFont();
     if (!font.ok) return false;
@@ -294,8 +314,33 @@ bool DrawSymbol(Image& d, const std::string& label, double cx, double cy, double
             const double k = r * 0.6;
             Line(d, cx - k, cy, cx + k, cy, w, fill);
             if (label == "+") Line(d, cx, cy - k, cx, cy + k, w, fill);
+        } else if (label.rfind("mouse-", 0) == 0) {
+            // The keyboard's set (Keybinds::IconLabel): a mouse seen from above, the bound button filled; the back and
+            // forward buttons are a tab on its left side, forward the upper one.
+            const double hw = r * 0.46, hh = r * 0.7;  // about a capital letter's height: it fits the 24x18 badges
+            const double x0 = cx - hw, x1 = cx + hw, y0 = cy - hh, y1 = cy + hh, split = cy - hh * 0.12;
+            const int lw = std::max(2, int(r * 0.13)) + 2 * extra;
+            const std::string which = label.substr(6);
+            if (which == "left" || which == "right") {
+                Fill(d, x0, y0, x1, split, fill, [&](double x, double y) {
+                    return InRoundedRect(x, y, x0, y0, x1, y1, hw) && y <= split && (which == "left" ? x <= cx : x >= cx);
+                });
+            } else if (which == "middle") {
+                FillRoundedRect(d, cx - hw * 0.22 - extra, y0 + hh * 0.22 - extra, cx + hw * 0.22 + extra,
+                                split - hh * 0.18 + extra, hw * 0.22 + extra, fill);
+            } else {
+                const double ty = which == "forward" ? cy + hh * 0.05 : cy + hh * 0.45;
+                FillRect(d, x0 - hw * 0.45 - extra, ty - hh * 0.16 - extra, x0 + extra, ty + hh * 0.16 + extra, fill);
+            }
+            RoundedRectOutline(d, x0 - extra, y0 - extra, x1 + extra, y1 + extra, hw + extra, lw, fill);
+            Line(d, x0, split, x1, split, lw, fill);
+            if (which != "middle") Line(d, cx, y0, cx, split, lw, fill);
         } else {
-            const int size = int(r * (label.size() == 1 ? 1.45 : 0.95));
+            int size = int(r * (label.size() == 1 ? 1.45 : 0.95));
+            // Longer labels (the keyboard's key names: "Shift", "Enter") shrink to fit across the picture; the pads'
+            // one- and two-letter labels never reach that width.
+            const double room = r * 1.9, width = TextWidth(label, size);
+            if (width > room) size = std::max(1, int(size * room / width));
             if (!DrawText(d, cx, cy + r * 0.04, label, size, fill, extra)) return false;
         }
     }
@@ -591,6 +636,19 @@ std::optional<Image> TextIcon(const std::string& label, const Colour& colour, in
     FillEllipse(big, c - outer, c - outer, c + outer, c + outer, {35, 35, 35, 255});
     FillEllipse(big, c - inner, c - inner, c + inner, c + inner, {255, 255, 255, 255});
     if (!DrawSymbol(big, label, c, c, 0.33 * size * s, colour)) return std::nullopt;
+    return Resize(big, size, size);
+}
+
+// The keyboard's message-text icon: a key cap, the game's dark rim and white face as a rounded square, carrying the key
+// (or a mouse).
+std::optional<Image> KeyIcon(const std::string& label, int size = 92) {
+    const int s = 4;
+    const double side = size * s, margin = 0.04 * side, rim = 0.08 * side;
+    Image big(size * s, size * s, 4);
+    FillRoundedRect(big, margin, margin, side - margin, side - margin, 0.2 * side, {35, 35, 35, 255});
+    FillRoundedRect(big, margin + rim, margin + rim, side - margin - rim, side - margin - rim, 0.13 * side,
+                    {255, 255, 255, 255});
+    if (!DrawSymbol(big, label, side / 2, side / 2, 0.33 * side, {40, 40, 40, 255})) return std::nullopt;
     return Resize(big, size, size);
 }
 
@@ -1029,11 +1087,43 @@ std::vector<Source> FindSources(const fs::path& files, std::string& problems) {
     return sources;
 }
 
-std::string Stamp(const Roles& play, const Roles& menu, bool font) {
+// The label each Wii button gets in one set, in play and in the game's menus (no entry: the game's own picture stays).
+struct Set {
+    std::string name;
+    std::map<std::string, Label> play, menu;
+    bool keyCaps = false;  // the keyboard: message icons are key caps, not the game's round button
+};
+
+// The pads' sets from the profile's roles; the keyboard's from the first key of each Wii button's action (it has no
+// menu swap: the menus read the same keys).
+std::vector<Set> Sets(const Roles& play, const Roles& menu) {
+    std::vector<Set> sets;
+    for (const auto& [style, labels] : Styles()) {
+        Set set{style, {}, {}, false};
+        for (const auto& [roles, out] : {std::pair{&play, &set.play}, std::pair{&menu, &set.menu}})
+            for (const auto& [button, role] : *roles)
+                if (const auto it = labels.find(role); it != labels.end()) out->emplace(button, it->second);
+        sets.push_back(std::move(set));
+    }
+    static const std::array<std::pair<const char*, int>, 6> kKeyActions{
+        {{"1", Keybinds::kRun}, {"2", Keybinds::kJump}, {"A", Keybinds::kA}, {"B", Keybinds::kB},
+         {"+", Keybinds::kPlus}, {"-", Keybinds::kMinus}}};
+    Set keyboard{"keyboard", {}, {}, true};
+    for (const auto& [button, action] : kKeyActions)
+        if (const std::string key = Keybinds::IconLabel(action); !key.empty())
+            keyboard.play.emplace(button, Label{key, {40, 40, 40, 255}});
+    keyboard.menu = keyboard.play;
+    sets.push_back(std::move(keyboard));
+    return sets;
+}
+
+std::string Stamp(const Roles& play, const Roles& menu, const Set& keyboard, bool font) {
     std::string stamp = "button_icons " + std::to_string(kDrawingVersion) + "\nplay";
     for (const auto& [button, role] : play) stamp += " " + button + "=" + role;
     stamp += "\nmenu";
     for (const auto& [button, role] : menu) stamp += " " + button + "=" + role;
+    stamp += "\nkeys";
+    for (const auto& [button, label] : keyboard.play) stamp += " " + button + "=" + label.text;
     stamp += font ? "\nletters\n" : "\nno letters\n";
     return stamp;
 }
@@ -1047,14 +1137,15 @@ void Draw(bool force) {
         return;
     }
     const auto [play, menu] = ReadProfile(VirtualRemote::ProfileText());
+    const std::vector<Set> sets = Sets(play, menu);
     const Font& font = BoldFont();
     const fs::path out = RuntimeConfigFile::ApplicationDataDirectory() / "button_icons";
-    const std::string stamp = Stamp(play, menu, font.ok);
+    const std::string stamp = Stamp(play, menu, sets.back(), font.ok);
     if (!force) {
         std::ifstream in(out / "drawn.txt", std::ios::binary);
         const std::string old((std::istreambuf_iterator<char>(in)), {});
         bool complete = old == stamp;
-        for (const auto& [style, labels] : Styles()) complete = complete && fs::is_directory(out / style, ec);
+        for (const Set& set : sets) complete = complete && fs::is_directory(out / set.name, ec);
         if (complete) {
             RT_LOGF(RT_TAG_RUNTIME, "[icons] up to date for these bindings\n");
             return;
@@ -1067,8 +1158,8 @@ void Draw(bool force) {
     static const std::array<const char*, 2> kMenuBadges{"1", "B"};  // a menu's back legend: marker7, "a menu is up"
     std::string summary;
     int total = 0;
-    for (const auto& [style, labels] : Styles()) {
-        const fs::path dir = out / style, menuDir = dir / "menu", markerDir = dir / "marker7";
+    for (const Set& set : sets) {
+        const fs::path dir = out / set.name, menuDir = dir / "menu", markerDir = dir / "marker7";
         for (const fs::path& d : {dir, menuDir, markerDir}) {
             fs::create_directories(d, ec);
             std::vector<fs::path> old;
@@ -1083,7 +1174,7 @@ void Draw(bool force) {
         int written = 0;
         const auto draw = [&](const Source& src, const Label& label) -> std::optional<Image> {
             switch (src.kind) {
-            case Kind::Text: return TextIcon(label.text, label.colour);
+            case Kind::Text: return set.keyCaps ? KeyIcon(label.text) : TextIcon(label.text, label.colour);
             case Kind::Badge: return Badge(label.text);
             case Kind::Tab: return TabPicture(src.picture, label.text);
             case Kind::Title: return TitlePicture(src.picture, src.ring, label.text);
@@ -1094,24 +1185,21 @@ void Draw(bool force) {
             // Badges and tabs exist only in the menus, so they show the menu buttons; message icons appear in both and
             // get a menu/ picture where the button differs there; the title is not a menu.
             const bool menuOnly = src.kind == Kind::Badge || src.kind == Kind::Tab;
-            const Roles& roles = menuOnly ? menu : play;
-            const auto role = roles.find(src.button);
-            const Label* label = nullptr;
-            if (role != roles.end())
-                if (const auto it = labels.find(role->second); it != labels.end()) label = &it->second;
-            if (label != nullptr) {
+            const auto& labels = menuOnly ? set.menu : set.play;
+            const auto label = labels.find(src.button);
+            if (label != labels.end()) {
                 const bool marker = src.kind == Kind::Tab ||
                                     (src.kind == Kind::Badge &&
                                      std::find(kMenuBadges.begin(), kMenuBadges.end(), src.button) != kMenuBadges.end());
-                if (const auto img = draw(src, *label); img && WritePng((marker ? markerDir : dir) / src.key, *img))
+                if (const auto img = draw(src, label->second); img && WritePng((marker ? markerDir : dir) / src.key, *img))
                     ++written;
             }
-            const auto menuRole = menu.find(src.button);
-            if (src.kind == Kind::Text && menuRole != menu.end() && (role == roles.end() || menuRole->second != role->second))
-                if (const auto it = labels.find(menuRole->second); it != labels.end())
-                    if (const auto img = draw(src, it->second); img && WritePng(menuDir / src.key, *img)) ++written;
+            const auto menuLabel = set.menu.find(src.button);
+            if (src.kind == Kind::Text && menuLabel != set.menu.end() &&
+                (label == labels.end() || menuLabel->second.text != label->second.text))
+                if (const auto img = draw(src, menuLabel->second); img && WritePng(menuDir / src.key, *img)) ++written;
         }
-        summary += " " + style + " " + std::to_string(written);
+        summary += " " + set.name + " " + std::to_string(written);
         total += written;
     }
     {

@@ -1,5 +1,6 @@
 #include "keybinds.h"
 
+#include "button_icons.h"
 #include "hle_stubs.h"
 #include "runtime_config.h"
 
@@ -174,6 +175,8 @@ void LoadLocked() {
 
 void SaveLocked(int action) {
     RuntimeConfigFile::SetKeyboardBinding(Defaults()[action].key, Format(g_codes[action], ","));
+    // The keyboard's prompts follow (a worker that reads IconLabel once this lock is let go; repeated calls merge).
+    ButtonIcons::Refresh();
 }
 
 void SaveHotkeyLocked(int hotkey) {
@@ -221,6 +224,33 @@ std::string KeyLabel(int action) {
     }
     const std::string text = Format(g_codes[action], " / ");
     return text.empty() ? "None" : text;
+}
+
+std::string IconLabel(int action) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    LoadLocked();
+    if (action < 0 || action >= kActionCount || g_codes[action].empty()) {
+        return {};
+    }
+    const SDL_Scancode code = g_codes[action].front();
+    const int c = static_cast<int>(code);
+    if (c > kMouseBase && c <= kMouseBase + kMouseButtons) {
+        static constexpr const char* kMouse[kMouseButtons + 1] = {"", "mouse-left", "mouse-middle", "mouse-right",
+                                                                  "mouse-back", "mouse-forward"};
+        return kMouse[c - kMouseBase];
+    }
+    // Short names for the wide keys, so they fit a key cap the size of a pad button.
+    static const std::pair<const char*, const char*> kShort[] = {
+        {"Left Shift", "Shift"}, {"Right Shift", "Shift"}, {"Left Ctrl", "Ctrl"}, {"Right Ctrl", "Ctrl"},
+        {"Left Alt", "Alt"},     {"Right Alt", "Alt"},     {"Left GUI", "Win"},   {"Right GUI", "Win"},
+        {"Return", "Enter"},     {"Keypad Enter", "Enter"}, {"Escape", "Esc"},    {"Backspace", "Bksp"},
+        {"Delete", "Del"},       {"Insert", "Ins"},        {"PageUp", "PgUp"},    {"PageDown", "PgDn"},
+        {"CapsLock", "Caps"},    {"Space", "Space"}};
+    std::string name = CodeName(code);
+    for (const auto& [full, shortName] : kShort)
+        if (name == full) return shortName;
+    if (name.rfind("Keypad ", 0) == 0) name = "Num " + name.substr(7);
+    return name;
 }
 
 bool Held(int action) {
