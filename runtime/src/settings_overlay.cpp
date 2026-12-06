@@ -1966,11 +1966,15 @@ std::vector<OptRow> OptionsRows(int tab) {
                 "no stutter and nothing missing.",
                 "An effect the game shows for the first time is missing for a moment while its shader compiles.",
                 "The game pauses briefly the first time it shows an effect, while its shader compiles."};
+            // The driver failed to build them (aurora logged why): they stay off, and such a draw is skipped.
+            const bool uberUnavailable = g_shaderCompilation == 0 && aurora_ubershaders_unavailable();
             rows.push_back({"Shader compilation", kModes[static_cast<size_t>(g_shaderCompilation)], [](int d) {
                 g_shaderCompilation = (g_shaderCompilation + (d < 0 ? 2 : 1)) % 3;
                 ApplyShaderCompilation();
                 RuntimeConfigFile::SetShaderCompilation(kShaderCompilationNames[static_cast<size_t>(g_shaderCompilation)]);
-            }, kNotes[static_cast<size_t>(g_shaderCompilation)]});
+            }, uberUnavailable ? "This graphics driver can't build the ubershaders, so they're off: an effect the game "
+                                 "shows for the first time is missing for a moment while its shader compiles."
+                               : kNotes[static_cast<size_t>(g_shaderCompilation)]});
         }
         {
             // Config names as main.cpp's backend table and RuntimeConfigFile::IsSupportedGraphicsApi take them.

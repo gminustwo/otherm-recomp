@@ -522,15 +522,18 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
       if (removedPending) {
         g_pendingPipelines.erase(hash);
       }
-      auto [it, inserted] = g_pipelines.try_emplace(hash, CachedPipeline{
-                                                              .pipeline = pipeline,
-                                                              .firstFrameUsed = firstFrameUsed,
-                                                          });
-      if (!inserted && persist && firstFrameUsed < it->second.firstFrameUsed) {
-        it->second.firstFrameUsed = firstFrameUsed;
-      }
-      if (inserted) {
-        ++createdPipelines;
+      // Null: one the driver could not build (compile_pending_pipeline).
+      if (pipeline) {
+        auto [it, inserted] = g_pipelines.try_emplace(hash, CachedPipeline{
+                                                                .pipeline = pipeline,
+                                                                .firstFrameUsed = firstFrameUsed,
+                                                            });
+        if (!inserted && persist && firstFrameUsed < it->second.firstFrameUsed) {
+          it->second.firstFrameUsed = firstFrameUsed;
+        }
+        if (inserted) {
+          ++createdPipelines;
+        }
       }
       if (persist) {
         cacheWrite = make_pipeline_cache_write(type, hash, config, firstFrameUsed);
@@ -1006,14 +1009,18 @@ static void compile_pending_pipeline(PendingPipeline pending) {
   auto result = pending.create();
   {
     std::lock_guard lock{g_pipelineMutex};
-    const auto [_, inserted] = g_pipelines.try_emplace(pending.hash, CachedPipeline{
-                                                                         .pipeline = std::move(result),
-                                                                         .firstFrameUsed = pending.firstFrameUsed,
-                                                                     });
-    g_pendingPipelines.erase(pending.hash);
-    if (inserted) {
-      ++createdPipelines;
+    // Null: a pipeline the driver could not build (only the ubershader's, gx::create_uber_pipeline). It is never
+    // ready, so no draw uses it.
+    if (result) {
+      const auto [_, inserted] = g_pipelines.try_emplace(pending.hash, CachedPipeline{
+                                                                           .pipeline = std::move(result),
+                                                                           .firstFrameUsed = pending.firstFrameUsed,
+                                                                       });
+      if (inserted) {
+        ++createdPipelines;
+      }
     }
+    g_pendingPipelines.erase(pending.hash);
   }
   g_pipelineCv.notify_all();
   --queuedPipelines;
@@ -1387,9 +1394,11 @@ void aurora_set_ubershader_mode(AuroraUbershaderMode mode) {
            : value == "exclusive" ? AURORA_UBERSHADERS_EXCLUSIVE
                                   : AURORA_UBERSHADERS_HYBRID;
   }
-  const auto uberMode = mode == AURORA_UBERSHADERS_OFF         ? UberShaderMode::Off
-                        : mode == AURORA_UBERSHADERS_EXCLUSIVE ? UberShaderMode::Exclusive
-                                                               : UberShaderMode::Hybrid;
+  // Once the driver failed to build one, they stay off (gx::create_uber_pipeline logged why).
+  const bool unavailable = aurora::gx::uber_shaders_unavailable();
+  const auto uberMode = mode == AURORA_UBERSHADERS_OFF || unavailable ? UberShaderMode::Off
+                        : mode == AURORA_UBERSHADERS_EXCLUSIVE        ? UberShaderMode::Exclusive
+                                                                      : UberShaderMode::Hybrid;
   static bool logged = false;
   if (uberMode != aurora::gx::uber_shader_mode() || !logged) {
     logged = true;
@@ -1397,8 +1406,12 @@ void aurora_set_ubershader_mode(AuroraUbershaderMode mode) {
     aurora::gfx::Log.info("Ubershaders: {}", uberMode == UberShaderMode::Off         ? "off"
                                              : uberMode == UberShaderMode::Exclusive ? "exclusive (every draw)"
                                                                                      : "hybrid (while a shader compiles)");
+  } else if (unavailable && mode != AURORA_UBERSHADERS_OFF) {
+    aurora::gfx::Log.info("Ubershaders: stay off (this graphics driver could not build them)");
   }
 }
+
+bool aurora_ubershaders_unavailable() { return aurora::gx::uber_shaders_unavailable(); }
 
 AuroraUbershaderMode aurora_get_ubershader_mode() {
   switch (aurora::gx::uber_shader_mode()) {

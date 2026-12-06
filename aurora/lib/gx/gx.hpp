@@ -16,6 +16,7 @@
 #include <array>
 #include <cfloat>
 #include <cmath>
+#include <string>
 
 #define M_PIF 3.14159265358979323846f
 
@@ -803,6 +804,11 @@ struct BindGroupRanges {
 void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXVtxFmt fmt) noexcept;
 wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, ArrayRef<wgpu::VertexBufferLayout> vtxBuffers,
                                     wgpu::ShaderModule shader, const char* label) noexcept;
+// build_pipeline through Dawn's async call, waited for here: a pipeline the driver cannot build comes back null with
+// the reason in `error`, not as a device error (which stops the game).
+wgpu::RenderPipeline try_build_pipeline(const PipelineConfig& config, ArrayRef<wgpu::VertexBufferLayout> vtxBuffers,
+                                        wgpu::ShaderModule shader, const char* label, const char* fragmentEntry,
+                                        std::string& error) noexcept;
 wgpu::ShaderModule build_shader(const ShaderConfig& config) noexcept;
 GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept;
 void notify_copy_texture_created() noexcept;

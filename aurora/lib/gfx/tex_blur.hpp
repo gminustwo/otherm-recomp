@@ -18,6 +18,8 @@ struct Request {
   TextureHandle tmp;
   TextureHandle dst;
   uint32_t radius = 1;
+  // Instead of a blur: dst filled with opaque black (AURORA_COPY_BLACK; src and tmp unused).
+  bool fillBlack = false;
 };
 
 void initialize();

@@ -243,7 +243,8 @@ extern "C" void GX__CopyTex_800f0d00(uint32_t da, uint32_t c) {
                 rawSrcLeft, rawSrcTop, rawSrcWidth, rawSrcHeight, g_texCopyState.dstWidth, g_texCopyState.dstHeight,
                 g_texCopyState.dstFormat, g_texCopyState.dstMipmap, da, c);
     }
-    // Options > Display > Bloom, Native resolution / Blurred: how aurora makes the bloom's copies (hle/otherm_bloom.cpp).
+    // Options > Display > Bloom, Native resolution / Blurred / Off: how aurora makes the bloom's copies
+    // (hle/otherm_bloom.cpp).
     aurora_set_next_copy_style(
         OthermBloomCopyStyle(da, g_texCopyState.dstWidth, g_texCopyState.dstHeight, g_texCopyState.dstFormat));
     GXCopyTex(GuestToHostPtr(da), (GXBool)c);

@@ -26,8 +26,11 @@ extern "C" unsigned g_othermAudit[8];
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1800,9 +1803,12 @@ static inline wgpu::PrimitiveState to_primitive_state(GXCullMode gx_cullMode) {
   };
 }
 
-wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, ArrayRef<wgpu::VertexBufferLayout> vtxBuffers,
-                                    wgpu::ShaderModule shader, const char* label) noexcept {
-  ZoneScoped;
+namespace {
+// The pipeline descriptor of a GX draw, handed to `create` (build_pipeline, try_build_pipeline).
+template <typename Create>
+wgpu::RenderPipeline with_pipeline_descriptor(const PipelineConfig& config,
+                                              ArrayRef<wgpu::VertexBufferLayout> vtxBuffers, wgpu::ShaderModule shader,
+                                              const char* label, const char* fragmentEntry, Create&& create) noexcept {
   const wgpu::DepthStencilState depthStencil{
       .format = g_graphicsConfig.depthFormat,
       .depthWriteEnabled = config.depthUpdate,
@@ -1817,7 +1823,7 @@ wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, ArrayRef<wgpu:
   }};
   const wgpu::FragmentState fragmentState{
       .module = shader,
-      .entryPoint = "fs_main",
+      .entryPoint = fragmentEntry,
       .targetCount = colorTargets.size(),
       .targets = colorTargets.data(),
   };
@@ -1839,7 +1845,66 @@ wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, ArrayRef<wgpu:
           },
       .fragment = &fragmentState,
   };
-  return g_device.CreateRenderPipeline(&descriptor);
+  return create(descriptor);
+}
+
+const char* create_pipeline_status_name(wgpu::CreatePipelineAsyncStatus status) noexcept {
+  switch (status) {
+  case wgpu::CreatePipelineAsyncStatus::Success:
+    return "success";
+  case wgpu::CreatePipelineAsyncStatus::CallbackCancelled:
+    return "canceled";
+  case wgpu::CreatePipelineAsyncStatus::ValidationError:
+    return "validation error";
+  case wgpu::CreatePipelineAsyncStatus::InternalError:
+    return "internal error";
+  }
+  return "unknown status";
+}
+} // namespace
+
+wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, ArrayRef<wgpu::VertexBufferLayout> vtxBuffers,
+                                    wgpu::ShaderModule shader, const char* label) noexcept {
+  ZoneScoped;
+  return with_pipeline_descriptor(config, vtxBuffers, shader, label, "fs_main",
+                                  [](const wgpu::RenderPipelineDescriptor& descriptor) {
+                                    return g_device.CreateRenderPipeline(&descriptor);
+                                  });
+}
+
+wgpu::RenderPipeline try_build_pipeline(const PipelineConfig& config, ArrayRef<wgpu::VertexBufferLayout> vtxBuffers,
+                                        wgpu::ShaderModule shader, const char* label, const char* fragmentEntry,
+                                        std::string& error) noexcept {
+  ZoneScoped;
+  return with_pipeline_descriptor(
+      config, vtxBuffers, shader, label, fragmentEntry, [&](const wgpu::RenderPipelineDescriptor& descriptor) {
+        // Shared with the callback: after a timeout it can still run, when the instance goes away.
+        struct Result {
+          wgpu::CreatePipelineAsyncStatus status = wgpu::CreatePipelineAsyncStatus::CallbackCancelled;
+          wgpu::RenderPipeline pipeline;
+          std::string message;
+        };
+        auto result = std::make_shared<Result>();
+        const auto future = g_device.CreateRenderPipelineAsync(
+            &descriptor, wgpu::CallbackMode::WaitAnyOnly,
+            [result](wgpu::CreatePipelineAsyncStatus status, wgpu::RenderPipeline pipeline, wgpu::StringView message) {
+              result->status = status;
+              result->pipeline = std::move(pipeline);
+              result->message = std::string{std::string_view{message}};
+            });
+        // Ten minutes: a compile that never ends is a hung driver, which the synchronous call would wait for too.
+        constexpr uint64_t TimeoutNs = 600ull * 1000 * 1000 * 1000;
+        const auto wait = webgpu::g_instance.WaitAny(future, TimeoutNs);
+        if (wait != wgpu::WaitStatus::Success) {
+          error = wait == wgpu::WaitStatus::TimedOut ? "no answer from the driver in 10 minutes" : "the wait failed";
+          return wgpu::RenderPipeline{};
+        }
+        if (result->status != wgpu::CreatePipelineAsyncStatus::Success || !result->pipeline) {
+          error = std::string{create_pipeline_status_name(result->status)} + ": " + result->message;
+          return wgpu::RenderPipeline{};
+        }
+        return std::move(result->pipeline);
+      });
 }
 
 u8 comp_type_size(GXAttr attr, GXCompType type) noexcept {

@@ -95,6 +95,9 @@ typedef enum {
 } AuroraUbershaderMode;
 void aurora_set_ubershader_mode(AuroraUbershaderMode mode);
 AuroraUbershaderMode aurora_get_ubershader_mode();
+// True once the graphics driver failed to build an ubershader pipeline: they are off for the session, whatever
+// aurora_set_ubershader_mode asks.
+bool aurora_ubershaders_unavailable();
 // Draws recorded with the ubershader since start.
 uint64_t aurora_get_ubershader_draw_count();
 
@@ -104,11 +107,13 @@ bool aurora_get_disable_copy_filter();
 
 // How the next GXCopyTex (that one only) is made, for a copy the embedder recognizes, such as a game's bloom: as
 // usual (scaled with the internal resolution), at the game's own size, or scaled and then box-blurred by the
-// resolution scale. Dolphin's "Native Resolution Bloom" and "Bloom Blurred" graphics mods do the same.
+// resolution scale. Dolphin's "Native Resolution Bloom" and "Bloom Blurred" graphics mods do the same. BLACK: the copy
+// is made (its EFB clear included), but the texture the game samples is opaque black (a glow switched off).
 typedef enum {
   AURORA_COPY_AS_USUAL = 0,
   AURORA_COPY_NATIVE_SIZE = 1,
   AURORA_COPY_BLURRED = 2,
+  AURORA_COPY_BLACK = 3,
 } AuroraCopyStyle;
 void aurora_set_next_copy_style(AuroraCopyStyle style);
 
