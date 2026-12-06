@@ -23,6 +23,7 @@
 
 #include "../gfx/common.hpp"
 #include "../internal.hpp"
+#include "../system_info.hpp"
 #include "../window.hpp"
 #include "../dolphin/vi/vi_internal.hpp"
 
@@ -123,6 +124,36 @@ static void load_gfx_flags() {
       g_gfxFlags.emplace_back(item);
     }
     rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+  }
+}
+
+// The adapter's memory heaps as Dawn sees them, on every API (where the adapter offers it). A device-local heap the
+// CPU can map that is as large as the GPU's memory means Resizable BAR is on; 256 MiB means off.
+static void log_memory_heaps() {
+  if (!g_adapter.HasFeature(wgpu::FeatureName::AdapterPropertiesMemoryHeaps)) {
+    return;
+  }
+  wgpu::AdapterInfo info{};
+  wgpu::AdapterPropertiesMemoryHeaps heaps{};
+  info.nextInChain = &heaps;
+  g_adapter.GetInfo(&info);
+  std::string list;
+  for (size_t i = 0; i < heaps.heapCount; ++i) {
+    const auto& heap = heaps.heapInfo[i];
+    const auto has = [&](wgpu::HeapProperty property) { return (heap.properties & property) != wgpu::HeapProperty::None; };
+    std::string kind;
+    for (const auto& [property, name] : {std::pair{wgpu::HeapProperty::DeviceLocal, "device-local"},
+                                         std::pair{wgpu::HeapProperty::HostVisible, "host-visible"},
+                                         std::pair{wgpu::HeapProperty::HostCached, "host-cached"}}) {
+      if (has(property)) {
+        kind += kind.empty() ? name : std::string{"+"} + name;
+      }
+    }
+    list += fmt::format("{}{} MiB {}", list.empty() ? "" : ", ", heap.size / (1024 * 1024),
+                        kind.empty() ? "other" : kind);
+  }
+  if (!list.empty()) {
+    Log.info("GPU memory heaps: {}", list);
   }
 }
 
@@ -738,6 +769,8 @@ bool initialize(AuroraBackend auroraBackend) {
   }
   Log.info("Graphics adapter information\n  API: {}\n  Device: {} ({})\n  Driver: {}", backendName, adapterName,
            magic_enum::enum_name(g_adapterInfo.adapterType), description);
+  log_gpu_memory(g_adapterInfo.vendorID, g_adapterInfo.deviceID);
+  log_memory_heaps();
 
   uint32_t maxTextureDimension2D = 0;
   {

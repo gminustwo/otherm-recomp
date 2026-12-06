@@ -101,6 +101,20 @@ bool aurora_ubershaders_unavailable();
 // Draws recorded with the ubershader since start.
 uint64_t aurora_get_ubershader_draw_count();
 
+// Memory now, for the log: the GPU in use (dedicated: its own memory; shared: system memory it uses) and the system's,
+// in bytes, 0 where the platform or driver does not say. Windows: DXGI's budget for this process and its use;
+// Linux / Steam Deck: amdgpu's counters, the limit being the size; elsewhere RAM only.
+typedef struct {
+  uint64_t gpuDedicatedUsed;
+  uint64_t gpuDedicatedLimit;
+  uint64_t gpuSharedUsed;
+  uint64_t gpuSharedLimit;
+  uint64_t ramTotal;
+  uint64_t ramAvailable;
+  uint64_t processMemory;  // this process's resident memory (Windows: its working set)
+} AuroraMemoryReport;
+void aurora_get_memory_report(AuroraMemoryReport* report);
+
 // Controls whether display copies bypass the Wii's vertical copy filter.
 void aurora_set_disable_copy_filter(bool disabled);
 bool aurora_get_disable_copy_filter();

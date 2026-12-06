@@ -17,6 +17,7 @@
 #include "fiber_manager.h"
 #include "platform/host_platform.h"
 #include "runtime_log.h"
+#include "memory_report.h"
 #include "guest_profiler.h"
 #include <unordered_map>
 #include "recomp_mod_loader.h"
@@ -613,6 +614,25 @@ void StartStallWatchdogOnce() {
                 }
                 RT_LOGF(RT_TAG_VI, "[watchdog] nothing visible yet; guest threads:\n");
                 Fiber::GuestFiberManager::DumpGuestThreads(std::cerr);
+            }
+        }).detach();
+        // Every 30 s: the game's frames presented per second over the interval, the display's rate and frame times,
+        // and memory in use (GitHub #45 needed the GPU's memory before an out-of-memory stop).
+        std::thread([] {
+            auto last = std::chrono::steady_clock::now();
+            uint32_t lastFrames = s_presentedXfbFrames.load(std::memory_order_relaxed);
+            for (;;) {
+                std::this_thread::sleep_until(last + std::chrono::seconds(30));
+                const auto now = std::chrono::steady_clock::now();
+                const uint32_t frames = s_presentedXfbFrames.load(std::memory_order_relaxed);
+                const double seconds = std::chrono::duration<double>(now - last).count();
+                AuroraPresentTiming present{};
+                aurora_get_present_timing(&present);
+                RT_LOGF(RT_TAG_VI, "[perf] game %.1f FPS; display %.1f FPS, frame time %.1f ms average, %.1f ms p95; %s\n",
+                        static_cast<double>(frames - lastFrames) / seconds, present.framesPerSecond,
+                        present.averageFrameTimeMs, present.p95FrameTimeMs, MemoryReport::Describe().c_str());
+                last = now;
+                lastFrames = frames;
             }
         }).detach();
     });

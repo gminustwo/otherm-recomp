@@ -1,10 +1,16 @@
 #include "system_info.hpp"
 #include "internal.hpp"
 
+#include <cstdlib>
+#include <mutex>
+#include <string_view>
+
 #if _WIN32
 #define WIN32_LEAN_AND_MEAN 1
 #include <windows.h>
 #include <dxgi.h>
+#include <dxgi1_4.h>
+#include <psapi.h>
 
 template<typename T>
 class ComPtr {
@@ -40,6 +46,7 @@ extern "C" NTSYSAPI NTSTATUS NTAPI RtlGetVersion(PRTL_OSVERSIONINFOEXW lpVersion
 #include <fstream>
 #include <filesystem>
 #include <sys/sysinfo.h>
+#include <unistd.h>
 #endif
 
 
@@ -56,10 +63,21 @@ static std::string GetCpuModel();
 static uint64_t GetMemoryAmount();
 static void LogMisc();
 
+static constexpr uint64_t MiB = 1024 * 1024;
+
+// The GPU in use for get_memory_report, set by log_gpu_memory.
+static std::mutex g_gpuMemoryMutex;
+
 void log_system_information() {
   Log.info("CPU model: {}", GetCpuModel());
   const auto memSize = GetMemoryAmount() / 1024 / 1024;
-  Log.info("Memory: {} MiB", memSize);
+  AuroraMemoryReport report{};
+  get_memory_report(report);
+  if (report.ramAvailable != 0) {
+    Log.info("Memory: {} MiB, {} MiB free", memSize, report.ramAvailable / MiB);
+  } else {
+    Log.info("Memory: {} MiB", memSize);
+  }
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(_M_X64)
   Log.info("Architecture: x86_64");
@@ -188,6 +206,78 @@ void LogMisc() {
   LogGpus();
 }
 
+// The DXGI adapter of the GPU in use (whatever API draws: Vulkan's PCI ids match DXGI's), kept for the process.
+static IDXGIAdapter3* g_gpuMemoryAdapter = nullptr;
+
+void log_gpu_memory(uint32_t vendorId, uint32_t deviceId) {
+  std::lock_guard lock{g_gpuMemoryMutex};
+  if (g_gpuMemoryAdapter != nullptr) {
+    g_gpuMemoryAdapter->Release();
+    g_gpuMemoryAdapter = nullptr;
+  }
+  ComPtr<IDXGIFactory1> factory;
+  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(factory.Put())))) {
+    Log.warn("GPU memory: no DXGI factory");
+    return;
+  }
+  DXGI_ADAPTER_DESC1 desc{};
+  for (UINT i = 0;; ++i) {
+    ComPtr<IDXGIAdapter1> adapter;
+    if (factory->EnumAdapters1(i, adapter.Put()) == DXGI_ERROR_NOT_FOUND) {
+      break;
+    }
+    DXGI_ADAPTER_DESC1 candidate{};
+    adapter->GetDesc1(&candidate);
+    // Without the ids (0), the first hardware adapter (not Microsoft's software one).
+    const bool match = deviceId != 0 ? candidate.VendorId == vendorId && candidate.DeviceId == deviceId
+                                     : (candidate.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0;
+    if (match && SUCCEEDED(adapter->QueryInterface(__uuidof(IDXGIAdapter3),
+                                                   reinterpret_cast<void**>(&g_gpuMemoryAdapter)))) {
+      desc = candidate;
+      break;
+    }
+  }
+  if (g_gpuMemoryAdapter == nullptr) {
+    Log.warn("GPU memory: no DXGI adapter with ids {:04x}:{:04x}", vendorId, deviceId);
+    return;
+  }
+  DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+  DXGI_QUERY_VIDEO_MEMORY_INFO shared{};
+  g_gpuMemoryAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
+  g_gpuMemoryAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared);
+  Log.info("GPU memory: {} MiB dedicated, {} MiB shared system memory; this process may use {} MiB dedicated ({} MiB "
+           "in use) and {} MiB shared ({} MiB in use) now",
+           desc.DedicatedVideoMemory / MiB, desc.SharedSystemMemory / MiB, local.Budget / MiB, local.CurrentUsage / MiB,
+           shared.Budget / MiB, shared.CurrentUsage / MiB);
+}
+
+void get_memory_report(AuroraMemoryReport& report) {
+  report = {};
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof(status);
+  if (GlobalMemoryStatusEx(&status)) {
+    report.ramTotal = status.ullTotalPhys;
+    report.ramAvailable = status.ullAvailPhys;
+  }
+  PROCESS_MEMORY_COUNTERS counters{};
+  if (K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) {
+    report.processMemory = counters.WorkingSetSize;
+  }
+  std::lock_guard lock{g_gpuMemoryMutex};
+  if (g_gpuMemoryAdapter == nullptr) {
+    return;
+  }
+  DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+  if (SUCCEEDED(g_gpuMemoryAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+    report.gpuDedicatedUsed = info.CurrentUsage;
+    report.gpuDedicatedLimit = info.Budget;
+  }
+  if (SUCCEEDED(g_gpuMemoryAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &info))) {
+    report.gpuSharedUsed = info.CurrentUsage;
+    report.gpuSharedLimit = info.Budget;
+  }
+}
+
 #elif __APPLE__
 
 static std::string sysCtlToString(const char* name) {
@@ -244,6 +334,14 @@ std::string GetOSVersion() {
 
 void LogMisc() {
   // Nada.
+}
+
+// Apple's GPUs share the system's memory: RAM only.
+void log_gpu_memory(uint32_t, uint32_t) {}
+
+void get_memory_report(AuroraMemoryReport& report) {
+  report = {};
+  report.ramTotal = GetMemoryAmount();
 }
 #elif linux
 
@@ -347,6 +445,79 @@ std::string GetOSVersion() {
 void LogMisc() {
 
 }
+
+// A number from a sysfs or procfs file (decimal, or hex with 0x); 0 when missing.
+static uint64_t read_number(const std::filesystem::path& path) {
+  std::ifstream file(path);
+  std::string text;
+  if (!(file >> text)) {
+    return 0;
+  }
+  return std::strtoull(text.c_str(), nullptr, 0);
+}
+
+// amdgpu's memory counters of the GPU in use (/sys/class/drm/cardN/device; the Steam Deck's GPU has them), set by
+// log_gpu_memory. Other drivers (NVIDIA, Android's) have none: RAM only then.
+static std::filesystem::path g_amdgpuDevice;
+
+void log_gpu_memory(uint32_t vendorId, uint32_t deviceId) {
+  std::lock_guard lock{g_gpuMemoryMutex};
+  g_amdgpuDevice.clear();
+  std::error_code ec;
+  for (int card = 0; card < 8; ++card) {
+    const std::filesystem::path device = fmt::format("/sys/class/drm/card{}/device", card);
+    if (!std::filesystem::exists(device / "mem_info_vram_total", ec)) {
+      continue;
+    }
+    // With the ids, that GPU; without (0), the first with the counters.
+    if (deviceId != 0 && (read_number(device / "vendor") != vendorId || read_number(device / "device") != deviceId)) {
+      continue;
+    }
+    g_amdgpuDevice = device;
+    break;
+  }
+  if (g_amdgpuDevice.empty()) {
+    Log.info("GPU memory: not reported by this driver (no amdgpu counters)");
+    return;
+  }
+  Log.info("GPU memory: {} MiB VRAM ({} MiB in use), {} MiB GTT shared system memory ({} MiB in use)",
+           read_number(g_amdgpuDevice / "mem_info_vram_total") / MiB,
+           read_number(g_amdgpuDevice / "mem_info_vram_used") / MiB,
+           read_number(g_amdgpuDevice / "mem_info_gtt_total") / MiB,
+           read_number(g_amdgpuDevice / "mem_info_gtt_used") / MiB);
+}
+
+void get_memory_report(AuroraMemoryReport& report) {
+  report = {};
+  std::ifstream meminfo("/proc/meminfo");
+  for (std::string line; std::getline(meminfo, line);) {
+    // "MemTotal:       16384000 kB"
+    const auto colon = line.find(':');
+    if (colon == std::string::npos) {
+      continue;
+    }
+    const auto key = std::string_view{line}.substr(0, colon);
+    const uint64_t value = std::strtoull(line.c_str() + colon + 1, nullptr, 10) * 1024;
+    if (key == "MemTotal") {
+      report.ramTotal = value;
+    } else if (key == "MemAvailable") {
+      report.ramAvailable = value;
+    }
+  }
+  std::ifstream statm("/proc/self/statm");
+  uint64_t size = 0;
+  uint64_t resident = 0;
+  if (statm >> size >> resident) {
+    report.processMemory = resident * static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+  }
+  std::lock_guard lock{g_gpuMemoryMutex};
+  if (!g_amdgpuDevice.empty()) {
+    report.gpuDedicatedUsed = read_number(g_amdgpuDevice / "mem_info_vram_used");
+    report.gpuDedicatedLimit = read_number(g_amdgpuDevice / "mem_info_vram_total");
+    report.gpuSharedUsed = read_number(g_amdgpuDevice / "mem_info_gtt_used");
+    report.gpuSharedLimit = read_number(g_amdgpuDevice / "mem_info_gtt_total");
+  }
+}
 #else
 std::string GetCpuModel() {
   return Unknown;
@@ -363,6 +534,16 @@ std::string GetOSVersion() {
 void LogMisc() {
 
 }
+
+void log_gpu_memory(uint32_t, uint32_t) {}
+
+void get_memory_report(AuroraMemoryReport& report) { report = {}; }
 #endif
 
 } // namespace aurora
+
+void aurora_get_memory_report(AuroraMemoryReport* report) {
+  if (report != nullptr) {
+    aurora::get_memory_report(*report);
+  }
+}
