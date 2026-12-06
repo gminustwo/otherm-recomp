@@ -95,6 +95,9 @@ typedef enum {
 } AuroraUbershaderMode;
 void aurora_set_ubershader_mode(AuroraUbershaderMode mode);
 AuroraUbershaderMode aurora_get_ubershader_mode();
+// True once the graphics driver failed to build an ubershader pipeline: they are off for the session, whatever
+// aurora_set_ubershader_mode asks.
+bool aurora_ubershaders_unavailable();
 // Draws recorded with the ubershader since start.
 uint64_t aurora_get_ubershader_draw_count();
 

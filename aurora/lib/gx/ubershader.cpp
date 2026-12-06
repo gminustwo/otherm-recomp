@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -59,6 +60,8 @@ static_assert(UberTcgWord + MaxTexCoord <= TevWord);
 static_assert(TevWord + MaxTevStages * 4 == UberConfigWordCount);
 
 std::atomic<UberShaderMode> g_mode{UberShaderMode::Hybrid};
+// Set when the driver failed to build an ubershader pipeline (create_uber_pipeline): off for the rest of the session.
+std::atomic_bool g_unavailable{false};
 std::atomic<u32> g_generation{1};
 std::atomic<u64> g_draws{0};
 
@@ -1446,8 +1449,30 @@ PipelineConfig uber_pipeline_config(const PipelineConfig& config) noexcept {
 
 wgpu::RenderPipeline create_uber_pipeline(const PipelineConfig& uberConfig) {
   ZoneScoped;
-  return build_pipeline(uberConfig, {}, uber_module(), "GX Uber Pipeline");
+  if (g_unavailable.load(std::memory_order_acquire)) {
+    return {};
+  }
+  // A driver that cannot compile the ubershader (Adreno 740 / 830 on Android answer VK_ERROR_UNKNOWN, Other M issues
+  // #33 and #43) must not stop the game: the pipeline comes back null, and ubershaders go off for the session.
+  // AURORA_TEST_UBER_FAIL=1 names a fragment entry point the module lacks, so the first one fails the same way; only
+  // with AURORA_GFX_FLAGS=validate (with Dawn's validation skipped, the missing entry point throws inside Dawn).
+  static const bool testFailure = [] {
+    const char* value = std::getenv("AURORA_TEST_UBER_FAIL");
+    return value != nullptr && value[0] != '\0' && value[0] != '0';
+  }();
+  std::string error;
+  auto pipeline = try_build_pipeline(uberConfig, {}, uber_module(), "GX Uber Pipeline",
+                                     testFailure ? "fs_test_failure" : "fs_main", error);
+  if (!pipeline && !g_unavailable.exchange(true, std::memory_order_acq_rel)) {
+    Log.error("Ubershaders off for this session: the graphics driver could not build the ubershader's pipeline ({}). "
+              "A draw whose own shader is still compiling is skipped instead.",
+              error);
+    set_uber_shader_mode(UberShaderMode::Off);
+  }
+  return pipeline;
 }
+
+bool uber_shaders_unavailable() noexcept { return g_unavailable.load(std::memory_order_acquire); }
 
 void clear_uber_shader_module() noexcept {
   std::lock_guard lock{g_moduleMutex};

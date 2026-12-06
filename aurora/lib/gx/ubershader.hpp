@@ -42,7 +42,10 @@ constexpr u32 UberTcgPostIndexShift = 17;
 bool pack_uber_config(const ShaderConfig& config, const ShaderInfo& info, UberConfig& out) noexcept;
 // The key of the ubershader pipeline for this draw's fixed-function state: the config with its ShaderConfig cleared.
 PipelineConfig uber_pipeline_config(const PipelineConfig& config) noexcept;
+// Null when the driver cannot build it; the first failure turns ubershaders off for the session.
 wgpu::RenderPipeline create_uber_pipeline(const PipelineConfig& uberConfig);
+// True once the driver failed to build an ubershader pipeline: the mode stays Off whatever is asked.
+bool uber_shaders_unavailable() noexcept;
 void clear_uber_shader_module() noexcept;
 
 // The ubershader's uniform block, mirrored by `struct Uniform` in the WGSL (ubershader.cpp). Every matrix slot is
