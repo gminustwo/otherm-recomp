@@ -679,6 +679,9 @@ void GXCopyTex(void* dest, GXBool clear) {
         .dst = handle.handle,
         .radius = blurRadius,
     });
+  } else if (style == AURORA_COPY_BLACK) {
+    // After the resolve, at the same point a blur runs: whatever the copy held, the game samples black.
+    aurora::gfx::queue_texture_blur({.dst = handle.handle, .fillBlack = true});
   }
   ++handle.revision;
   handle.lastProducedFrame = currentFrame;

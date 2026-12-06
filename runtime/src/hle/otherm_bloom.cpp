@@ -6,11 +6,13 @@
 // The bloom pass is rel_80813E4C (the post-process pass rel_80800AD0 runs it as its mode 0; 0x808ACE14 calls it too).
 // It bright-passes the scene into the EFB's top-left quarter, blurs that through 160x120 / 80x60 RGB565 copies (made
 // through rel_80801CF4, called at 0x8081460C, 0x808146E4 and, for the result at 0x0137EF60, 0x80814BA0; and inside
-// its blur helper, reached from 0x80814734), puts the quarter back, and ends by adding the glow over the scene:
-// GXSetBlendMode(BLEND, ONE, ONE, CLEAR) at 0x80814E00, then two quads drawn from the result (NOTES.md 2026-11-21,
-// 2026-11-26).
-//  - Off: the code tap at 0x80814DF4 (li r4, 1: the source factor) gives GX_BL_ZERO, so the two quads leave the
-//    picture as it is.
+// its blur helper, reached from 0x80814734), puts the quarter back with the glow added (one quad from the scene copy,
+// its second TEV stage adding the result: PREV = TEXC + PREV), and ends by adding the glow over the rest of the scene:
+// GXSetBlendMode(BLEND, ONE, ONE, CLEAR) at 0x80814E00, then two quads drawn from the result, the right half and the
+// bottom-left quarter (NOTES.md 2026-11-21, 2026-11-26, 2026-12-06).
+//  - Off: the result copy (called at 0x80814BA0) is made black (AURORA_COPY_BLACK), so neither the quarter's quad nor
+//    the two others add any glow. The code tap at 0x80814DF4 (li r4, 1: the source factor) also gives the two quads
+//    GX_BL_ZERO; alone it left the glow in the top-left quarter (GitHub #34).
 //  - Native resolution: every copy the pass makes is made at its size on the Wii (160x120, 80x60), not scaled with
 //    the internal resolution, so the glow is as soft and wide as on the console (Dolphin warns of some shimmer).
 //  - Blurred: the result the quads draw from (the copy called at 0x80814BA0) is made at the internal resolution and
@@ -58,7 +60,9 @@ void OthermBloomApply()
 extern "C" AuroraCopyStyle OthermBloomCopyStyle(uint32_t dest, uint32_t width, uint32_t height, uint32_t format)
 {
     const int mode = g_mode.load(std::memory_order_relaxed);
-    if (mode != RuntimeConfigFile::kBloomNative && mode != RuntimeConfigFile::kBloomBlurred) return AURORA_COPY_AS_USUAL;
+    if (mode != RuntimeConfigFile::kBloomNative && mode != RuntimeConfigFile::kBloomBlurred &&
+        mode != RuntimeConfigFile::kBloomOff)
+        return AURORA_COPY_AS_USUAL;
     if (format != kFormatRGB565) return AURORA_COPY_AS_USUAL;
     const CpuContext* cpu = TryGetCpuContext();
     if (cpu == nullptr) return AURORA_COPY_AS_USUAL;
@@ -77,13 +81,15 @@ extern "C" AuroraCopyStyle OthermBloomCopyStyle(uint32_t dest, uint32_t width, u
     }
     if (site == 0) return AURORA_COPY_AS_USUAL;
     const AuroraCopyStyle style = mode == RuntimeConfigFile::kBloomNative ? AURORA_COPY_NATIVE_SIZE
-                                  : result                                 ? AURORA_COPY_BLURRED
-                                                                           : AURORA_COPY_AS_USUAL;
+                                  : !result                                ? AURORA_COPY_AS_USUAL
+                                  : mode == RuntimeConfigFile::kBloomOff   ? AURORA_COPY_BLACK
+                                                                           : AURORA_COPY_BLURRED;
     static std::set<std::tuple<int, uint32_t, uint32_t>> logged;  // each copy once per mode
     if (logged.size() < 32 && logged.insert({mode, site, dest}).second) {
         RT_LOGF(RT_TAG_RUNTIME, "[bloom] copy %ux%u to %08X from 0x%08X: %s\n", width, height, dest, site - 4,
                 style == AURORA_COPY_NATIVE_SIZE ? "native size"
                 : style == AURORA_COPY_BLURRED   ? "blurred"
+                : style == AURORA_COPY_BLACK     ? "black (bloom off)"
                                                  : "as usual");
     }
     return style;

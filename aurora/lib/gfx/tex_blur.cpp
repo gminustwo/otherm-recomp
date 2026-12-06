@@ -198,7 +198,30 @@ static void pass(const wgpu::CommandEncoder& cmd, const TextureHandle& src, cons
   renderPass.End();
 }
 
+static void fill_black(const wgpu::CommandEncoder& cmd, const TextureHandle& dst) {
+  const std::array colorAttachments{
+      wgpu::RenderPassColorAttachment{
+          .view = dst->attachmentTextureView,
+          .loadOp = wgpu::LoadOp::Clear,
+          .storeOp = wgpu::StoreOp::Store,
+          .clearValue = {0.0, 0.0, 0.0, 1.0},
+      },
+  };
+  const wgpu::RenderPassDescriptor renderPassDescriptor{
+      .label = "TexBlur Black Fill",
+      .colorAttachmentCount = colorAttachments.size(),
+      .colorAttachments = colorAttachments.data(),
+  };
+  cmd.BeginRenderPass(&renderPassDescriptor).End();
+}
+
 void run(const wgpu::CommandEncoder& cmd, const Request& req) {
+  if (req.fillBlack) {
+    if (req.dst) {
+      fill_black(cmd, req.dst);
+    }
+    return;
+  }
   if (!req.src || !req.tmp || !req.dst || req.src->size.width != req.dst->size.width ||
       req.src->size.height != req.dst->size.height || req.tmp->size.width != req.dst->size.width ||
       req.tmp->size.height != req.dst->size.height) {
