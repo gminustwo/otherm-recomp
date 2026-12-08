@@ -83,6 +83,7 @@ extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
 #include "discord_presence.h"
 #include "hd_movie.h"
 #include "mod_install.h"
+#include "movie_download.h"
 #include "hle/storage/riivolution.h"
 #include "mod_runtime.h"
 #include <SDL3/SDL_misc.h>
@@ -1695,6 +1696,97 @@ void ApplySteamDeckPreset() {
     }
 }
 
+// Options > Mods: the upscaled movies (players read "cutscenes") on archive.org (movie_download.h), a row a quality with its size: Download, a
+// bar while it downloads (A stops it), Continue after a stop, Installed (A deletes it).
+std::string g_movieNotes[MovieDownload::kPackCount];  // why the last pick of that row did nothing (no room, ...)
+
+void MovieDownloadRows(std::vector<OptRow>& rows) {
+    if (!MovieDownload::Supported()) return;
+    const MovieDownload::Status st = MovieDownload::Current();
+    for (int i = 0; i < MovieDownload::kPackCount; ++i) {
+        const MovieDownload::Pack& pack = MovieDownload::GetPack(i);
+        const std::string size = MovieDownload::SizeText(pack.bytes);
+        std::string quality = pack.quality;
+        for (char& c : quality) c = char(std::toupper(static_cast<unsigned char>(c)));
+        uint64_t have = 0;
+        const MovieDownload::OnDisk onDisk = MovieDownload::Find(i, &have);
+        OptRow row{std::string("HD cutscenes ") + pack.quality + " (" + size + ")", "", nullptr, ""};
+        row.button = true;
+        if (st.pack == i) {
+            const float f = st.total != 0 ? std::clamp(float(double(st.done) / double(st.total)), 0.0f, 1.0f) : 0.0f;
+            row.value = st.total != 0 ? Percent(int(f * 100.0f)) : std::string("Starting");
+            row.slider = int(f * 100.0f);
+            row.sliderMax = 100;
+            if (st.total == 0) {
+                row.help = "Asking archive.org for the cutscenes.";
+            } else {
+                char speed[32];
+                std::snprintf(speed, sizeof speed, "%.1f MB/s", st.bytesPerSecond / 1e6);
+                row.help = MovieDownload::SizeText(st.done) + " of " + MovieDownload::SizeText(st.total);
+                if (st.bytesPerSecond > 0.0 && st.total > st.done) {
+                    const int minutes = int(double(st.total - st.done) / st.bytesPerSecond / 60.0 + 0.5);
+                    row.help += std::string(", ") + speed + ", about " +
+                                (minutes < 1    ? std::string("a minute")
+                                 : minutes < 60 ? std::to_string(minutes) + " min"
+                                                : std::to_string(minutes / 60) + " h " + std::to_string(minutes % 60) + " min") +
+                                " left";
+                }
+                row.help += ".";
+            }
+            row.help += " The game can be played meanwhile. Select to stop; selecting it again continues.";
+            row.step = [](int d) {
+                if (d != 0) return;
+                g_optPrompt = OptPrompt{"STOP THE DOWNLOAD?", "STOP", "What is downloaded stays: select it again to continue.",
+                                        [] { MovieDownload::Stop(); }};
+                g_optPromptChoice = 1;
+            };
+        } else if (onDisk == MovieDownload::OnDisk::Installed) {
+            row.value = "Installed";
+            row.help = std::string("The mod \"") + pack.name + "\" below holds them (turn it off there). Select to delete it and free " +
+                       size + ".";
+            row.step = [i, quality, size](int d) {
+                if (d != 0) return;
+                g_optPrompt = OptPrompt{"DELETE HD CUTSCENES " + quality + "?", "DELETE", "Frees " + size + "; you can download them again.",
+                                        [i] {
+                                            std::string why;
+                                            g_movieNotes[i] = MovieDownload::Remove(i, why) ? std::string() : why;
+                                        }};
+                g_optPromptChoice = 1;
+            };
+        } else {
+            const bool partial = onDisk == MovieDownload::OnDisk::Partial;
+            row.value = partial ? "Continue" : "Download";
+            if (st.failedPack == i) row.help = "It stopped: " + st.error + ". ";
+            if (partial) {
+                row.help += MovieDownload::SizeText(have) + " of " + size + " downloaded. Select to continue where it stopped.";
+            } else {
+                row.help += std::string("The game's cutscenes upscaled to ") + pack.quality +
+                            ", from archive.org, in a mod of their own; HD cutscenes (Textures) plays them once they are in. " +
+                            (i == 0   ? "Plenty for a 1080p screen or the Steam Deck."
+                             : i == 1 ? "For a 1440p screen."
+                                      : "For a 4K screen; the biggest download.");
+            }
+            if (st.pack >= 0) row.help = "Waits until the other download is done. " + row.help;
+            row.step = [i, partial, quality, size](int d) {
+                if (d != 0 || MovieDownload::Current().pack >= 0) return;
+                const auto begin = [i] {
+                    std::string why;
+                    g_movieNotes[i] = MovieDownload::Start(i, why) ? std::string() : why;
+                };
+                if (partial) {
+                    begin();
+                    return;
+                }
+                g_optPrompt = OptPrompt{"DOWNLOAD HD CUTSCENES " + quality + "?", "DOWNLOAD",
+                                        size + " from archive.org. The game can be played while it downloads.", begin};
+                g_optPromptChoice = 1;
+            };
+        }
+        if (!g_movieNotes[i].empty() && st.pack != i) row.help = g_movieNotes[i] + " " + row.help;
+        rows.push_back(std::move(row));
+    }
+}
+
 // Save sync with the player's save server (save_sync.h), on START and in Saves; nothing while it is off. When this
 // device and another both changed the save, both sides and the two answers, each asked again before it is done.
 void SaveSyncRows(std::vector<OptRow>& rows) {
@@ -2181,20 +2273,20 @@ std::vector<OptRow> OptionsRows(int tab) {
         }, "Put a pack's folder here (Dolphin packs work as they are), then pick Read the packs again."});
         // Upscaled copies of the movies (hd_movie.h).
         const HdMovie::Copies movies = HdMovie::InstalledCopies();
-        rows.push_back({"HD movies", OnOff(HdMovie::Enabled()), [](int) { HdMovie::SetEnabled(!HdMovie::Enabled()); },
-                        !HdMovie::Enabled() ? "Off: the game's own 640x480 movies."
+        rows.push_back({"HD cutscenes", OnOff(HdMovie::Enabled()), [](int) { HdMovie::SetEnabled(!HdMovie::Enabled()); },
+                        !HdMovie::Enabled() ? "Off: the game's own 640x480 cutscenes."
                         : movies.movies == 0
-                            ? "On, but there are no copies in the movies folder or an enabled mod yet."
+                            ? "On, but there are no copies in the movies folder or an enabled mod yet (Mods downloads them)."
                             : "Plays the upscaled copies of " + Thousands(movies.movies) +
-                                  (movies.movies == 1 ? " movie" : " movies") + " from " +
+                                  (movies.movies == 1 ? " cutscene" : " cutscenes") + " from " +
                                   HdMovie::DescribeSources(movies) + " in place of the game's."});
-        rows.push_back({"Open the HD movies folder", "", [](int d) {
+        rows.push_back({"Open the HD cutscenes folder", "", [](int d) {
             if (d != 0) return;
             std::error_code error;
             std::filesystem::create_directories(HdMovie::Folder(), error);
             OpenFolder(HdMovie::Folder());
-        }, "An upscaled copy of movie/<name>.sfd goes here as <name>.ivf (AV1, any size and frame rate). A mod can "
-           "carry copies too, in a movies folder of its own."});
+        }, "An upscaled copy of a cutscene (movie/<name>.sfd on the disc) goes here as <name>.ivf (AV1, any size and frame rate). A mod can "
+           "carry copies too, in a movies folder of its own; Mods downloads ready-made ones."});
     } else if (tab == kOptSaves) {
         TakePickedFolder();
         const std::optional<DolphinImport::Save> dolphin = DolphinImport::FindSave();
@@ -2280,6 +2372,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             bar.sliderMax = 100;
             rows.push_back(bar);
         }
+        MovieDownloadRows(rows);
         for (const ModInstall::Mod& mod : ModInstall::List()) {
             const std::string name = mod.name;
             const bool on = mod.enabled;
@@ -2315,7 +2408,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                            if (d == 0) ModInstall::InstallDroppedZipsNow();
                        },
                        "Unpacks a mod's zip added to the mods folder since the game started, with its progress here. "
-                       "HD movies play from it right away; other mods apply the next time the game starts."};
+                       "HD cutscenes play from it right away; other mods apply the next time the game starts."};
         refresh.button = true;  // A / a click, no arrows: the value only says what is waiting
         rows.push_back(std::move(refresh));
         rows.push_back({"Open the mods folder", "", [](int d) {
@@ -3235,7 +3328,9 @@ void DrawOptionsMenu() {
             if (row.sliderMax == 200) list->AddLine(S((bx0 + bx1) * 0.5f, y + 7), S((bx0 + bx1) * 0.5f, y - 7), Alpha(kText, 120), 1.0f);
             list->AddCircleFilled(S(fx, y), 6.5f * k, sel ? kOrange : Alpha(kCyan, 230));
             Txt(row.value, hw - 72, y, Fit(row.value, 17.0f, 62.0f), sel ? kCyan : Alpha(kCyan, 200), 0.5f);
-            if (!info) {  // a bar that only shows (the start screen's set-up) has no arrows and no mouse handle
+            // A bar that only shows (the start screen's set-up) or that A acts on (Mods' downloads) has no arrows and no
+            // mouse handle.
+            if (!info && !row.button) {
                 Hit(bx0, y + 12, bx1, y - 12, OptHit::Slider, i);
                 const ImU32 arrow = sel ? kCyan : Alpha(kCyan, 70);
                 Chevron(hw - 250, y, 11.0f, false, arrow, 2.0f);
@@ -3426,6 +3521,26 @@ void PostTestEvents() {
     }();
     for (const Press& press : presses) {
         if (press.frame != g_presentedFrame) continue;
+        // "md:<1080p|1440p|4K>" starts (or continues) that HD movie download as Mods' row does after its prompt, "md:stop"
+        // stops it, "md:remove:<quality>" deletes it (movie_download.h).
+        if (press.what.rfind("md:", 0) == 0) {
+            const std::string arg = press.what.substr(3);
+            std::string why;
+            bool ok = true;
+            if (arg == "stop") {
+                MovieDownload::Stop();
+            } else {
+                const bool remove = arg.rfind("remove:", 0) == 0;
+                const std::string quality = remove ? arg.substr(7) : arg;
+                int pack = -1;
+                for (int i = 0; i < MovieDownload::kPackCount; ++i)
+                    if (quality == MovieDownload::GetPack(i).quality) pack = i;
+                ok = pack >= 0 && (remove ? MovieDownload::Remove(pack, why) : MovieDownload::Start(pack, why));
+            }
+            RT_LOGF(RT_TAG_RUNTIME, "test: %s at frame %u%s%s\n", press.what.c_str(), press.frame, ok ? "" : ": refused ",
+                    why.c_str());
+            continue;
+        }
         // "mv:x:y" moves the mouse to window pixel x, y; "lc:x:y" moves there and left-clicks; "rc" right-clicks; "wu" /
         // "wd" turn the wheel up / down. ImGui drops mouse events of other windows, so they carry the game window's ID.
         if (press.what.rfind("mv:", 0) == 0 || press.what.rfind("lc:", 0) == 0 || press.what == "rc" || press.what == "wu" ||

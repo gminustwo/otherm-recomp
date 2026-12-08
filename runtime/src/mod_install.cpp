@@ -55,12 +55,6 @@ std::string SafeName(std::string name) {
 }
 
 // ---- zip archives (store and deflate; zip64 for archives and files over 4 GB) ----
-struct ZipEntry {
-    std::string name;
-    uint16_t method = 0;
-    uint64_t packed = 0, size = 0, local = 0;
-};
-
 bool ReadAt(std::ifstream& in, uint64_t at, void* out, size_t size) {
     in.clear();
     in.seekg(std::streamoff(at));
@@ -68,14 +62,21 @@ bool ReadAt(std::ifstream& in, uint64_t at, void* out, size_t size) {
     return size_t(in.gcount()) == size;
 }
 
-// The central directory's entries.
+// The central directory of a zip file on disk.
 bool ReadZipDirectory(std::ifstream& in, std::vector<ZipEntry>& entries, std::string& error) {
+    in.clear();
     in.seekg(0, std::ios::end);
     const uint64_t fileSize = uint64_t(in.tellg());
+    return ModInstall::ReadZipDirectory(
+        fileSize, [&in](uint64_t at, void* out, size_t size) { return ReadAt(in, at, out, size); }, entries, error);
+}
+} // namespace
+
+bool ReadZipDirectory(uint64_t fileSize, const ZipReader& read, std::vector<ZipEntry>& entries, std::string& error) {
     // End of central directory: the last "PK\5\6" within the final 64 KB + 22 bytes.
     const uint64_t tailSize = std::min<uint64_t>(fileSize, 0x10000 + 22);
     std::vector<uint8_t> tail(static_cast<size_t>(tailSize));
-    if (tailSize < 22 || !ReadAt(in, fileSize - tailSize, tail.data(), tail.size())) {
+    if (tailSize < 22 || !read(fileSize - tailSize, tail.data(), tail.size())) {
         error = "not a zip file";
         return false;
     }
@@ -94,7 +95,7 @@ bool ReadZipDirectory(std::ifstream& in, std::vector<ZipEntry>& entries, std::st
     if (eocd >= 20 && Le32(&tail[eocd - 20]) == 0x07064B50u) {
         uint8_t record[56];
         const uint64_t recordAt = Le64(&tail[eocd - 20 + 8]);
-        if (!ReadAt(in, recordAt, record, sizeof record) || Le32(record) != 0x06064B50u) {
+        if (!read(recordAt, record, sizeof record) || Le32(record) != 0x06064B50u) {
             error = "damaged zip64 directory";
             return false;
         }
@@ -107,7 +108,7 @@ bool ReadZipDirectory(std::ifstream& in, std::vector<ZipEntry>& entries, std::st
         return false;
     }
     std::vector<uint8_t> dir(static_cast<size_t>(dirSize));
-    if (!ReadAt(in, dirAt, dir.data(), dir.size())) {
+    if (!read(dirAt, dir.data(), dir.size())) {
         error = "damaged zip";
         return false;
     }
@@ -119,6 +120,7 @@ bool ReadZipDirectory(std::ifstream& in, std::vector<ZipEntry>& entries, std::st
         }
         ZipEntry entry;
         entry.method = Le16(&dir[at + 10]);
+        entry.crc = Le32(&dir[at + 16]);
         entry.packed = Le32(&dir[at + 20]);
         entry.size = Le32(&dir[at + 24]);
         const uint16_t nameLen = Le16(&dir[at + 28]), extraLen = Le16(&dir[at + 30]), commentLen = Le16(&dir[at + 32]);
@@ -148,6 +150,7 @@ bool ReadZipDirectory(std::ifstream& in, std::vector<ZipEntry>& entries, std::st
     return true;
 }
 
+namespace {
 // Whether the zip holds textures/ or code/: those load before the window opens, so the zip is unpacked first.
 bool NeedsEarlyInstall(const fs::path& zip) {
     std::ifstream in(zip, std::ios::binary);

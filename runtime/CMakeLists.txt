@@ -195,6 +195,8 @@ set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/button_icons.cpp" PRO
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/discord_presence.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 # HD movies: the IVF reader's small helpers (Le32, SeekTo...) stay out of the unity batches' shared namespace.
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/hd_movie.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+# The HD movie downloads start curl through <windows.h> / <spawn.h>; out of the unity batches too.
+set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/movie_download.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 # Save sync: the recomp-saves engine (src/save_sync/, shared by the ports and kept as it is: its own file-local names
 # and socket headers) builds on its own, without the runtime's precompiled header, as the C++17 it is written in
 # (its JSON type holds a vector of pairs of itself, which clang with libstdc++ refuses in C++20: the Linux build); the

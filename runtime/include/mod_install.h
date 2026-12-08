@@ -35,6 +35,16 @@ InstallStatus Installing();
 std::vector<std::string> WaitForInstalls();
 std::vector<Mod> List();
 void SetEnabled(const std::string& name, bool enabled);
+// A file in a zip's central directory (zip64 values filled in; '/' separates folders in the name).
+struct ZipEntry {
+    std::string name;
+    uint16_t method = 0;  // 0 stored, 8 deflated
+    uint32_t crc = 0;
+    uint64_t packed = 0, size = 0, local = 0;  // `local`: where its local header starts
+};
+// Reads `size` bytes at `at` of the zip: a file on disk, or ranges of one on a server (movie_download.cpp).
+using ZipReader = std::function<bool(uint64_t at, void* out, size_t size)>;
+bool ReadZipDirectory(uint64_t zipSize, const ZipReader& read, std::vector<ZipEntry>& entries, std::string& error);
 // Unpacks `zip` into `dest`, refusing entries that would land outside it, streaming each file (store or deflate,
 // zip64 too). False with `error` on failure.
 bool ExtractZip(const std::filesystem::path& zip, const std::filesystem::path& dest, std::string& error,
