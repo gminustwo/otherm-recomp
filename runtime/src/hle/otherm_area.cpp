@@ -11,6 +11,7 @@
 #include "otherm_minimap.h"
 #include "runtime_log.h"
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -54,8 +55,16 @@ struct AreaWhere {
     int lines = 0;
 };
 AreaWhere g_areaWhere;
+std::atomic<const char*> g_areaRegionNow{nullptr};  // g_areaWhere.region, for other threads
 
 }  // namespace
+
+// The region the player is in ("" before the HUD map showed one): save sync's note with each upload (save_sync.cpp,
+// on its own thread).
+const char* OthermAreaRegionNow() {
+    const char* region = g_areaRegionNow.load(std::memory_order_relaxed);
+    return region != nullptr ? region : "";
+}
 
 // Each retrace (vi.cpp AdvanceRetrace), on the game's thread.
 void OthermAreaFrame() {
@@ -70,6 +79,7 @@ void OthermAreaFrame() {
             w.map = map;
             w.candidate.clear();
             w.region = AreaRegionOf(map);
+            g_areaRegionNow.store(w.region, std::memory_order_relaxed);
             if (w.lines < kMaxAreaLines) {
                 ++w.lines;
                 RT_LOGF(RT_TAG_RUNTIME, "[area] %s, room map %s%s\n", w.region != nullptr ? w.region : "region not known",

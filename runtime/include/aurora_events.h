@@ -21,6 +21,10 @@
 #include "android_bridge.h"
 #endif
 
+namespace SaveSync {
+void Finish();  // save_sync.h
+}
+
 // The window's surface changed size: DisplaySettings re-reads it at the next frame boundary.
 inline std::atomic_bool g_surfaceChangePending{false};
 
@@ -61,6 +65,7 @@ inline void Flush(bool force = false) {
     TrayIcon::Remove();
     settings_overlay::ReleaseControllers();
     WindowPlacementPersistence::Flush(true);
+    SaveSync::Finish();  // the last save goes up to the save server, when sync is on (a few seconds at most)
 #if defined(_WIN32)
     // Not ExitProcess: the engine is a DLL (engine_usa/engine_pal), and ExitProcess runs its static destructors after
     // the other threads are gone; a still-joinable std::thread then calls std::terminate and the fatal popup hangs

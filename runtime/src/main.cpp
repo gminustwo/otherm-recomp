@@ -91,6 +91,7 @@
 #include "hle_stubs.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
+#include "save_sync.h"
 #include "platform/host_platform.h"
 #include "runtime_product.h"
 #include "recomp_mod_loader.h"
@@ -1814,6 +1815,9 @@ int RuntimeMain(int argc, char** argv) {
                   << " native=" << auroraInfo.windowSize.native_fb_width << "x"
                   << auroraInfo.windowSize.native_fb_height << std::endl;
         g_auroraInitialized.store(true, std::memory_order_release);
+        // Save sync (save_sync.h): asks the player's save server while the start screen is up, when the game's files
+        // are set up (the save folder is in the NAND, which needs them).
+        SaveSync::Start();
 
         // The start screen comes first (settings_overlay.h): the game boots only from its Play. It also comes up to
         // show dropped mod zips being unpacked (mod_install.h), and then plays by itself once they are.
@@ -1829,6 +1833,8 @@ int RuntimeMain(int argc, char** argv) {
         // was installed are read again.
         if (!ModInstall::WaitForInstalls().empty()) ModRuntime::ReloadCheats();
         HdMovie::LogCopies();
+        // The save server's answer before the game reads its save (a newer save from another device comes down now).
+        SaveSync::BeforeBoot();
 
         // The controller's button prompts, drawn from the disc when missing or drawn for other bindings (a worker).
         ButtonIcons::Refresh();
@@ -1859,6 +1865,7 @@ int RuntimeMain(int argc, char** argv) {
         InvokeIndirectCpu(entry->address, &cpu);
         const uint32_t result = cpu.gpr[3];
         RT_LOG(RT_TAG_RUNTIME) << label << " => 0x" << std::hex << result << std::dec << " (" << result << ")" << std::endl;
+        SaveSync::Finish();
         
         // Shutdown fiber system
         Fiber::GuestFiberManager::Shutdown();

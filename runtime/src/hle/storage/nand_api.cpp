@@ -3,6 +3,7 @@
 // Shared state and helpers live in nand_internal.h.
 
 #include "nand_internal.h"
+#include "save_sync.h"
 
 #include <atomic>
 #include <cerrno>
@@ -353,6 +354,8 @@ extern "C" int32_t NANDWrite_HLE(uint32_t fileInfoPtr, uint32_t bufferPtr, uint3
         return NAND_RESULT_INVALID;
     }
 
+    // Save sync (save_sync.h): a write straight into a save file (a shadow copy's writes only count at its commit).
+    const SaveSync::WriteScope saveWrite(SaveSync::IsSaveFile(handle->path));
     size_t bytesWritten = std::fwrite(buffer, 1, length, handle->file);
     std::fflush(handle->file);
     return static_cast<int32_t>(bytesWritten);
@@ -407,6 +410,7 @@ extern "C" int32_t NANDCreate_HLE(uint32_t pathPtr, uint32_t perm, uint32_t attr
     }
     
     // Create empty file
+    const SaveSync::WriteScope saveWrite(SaveSync::IsSaveFile(hostPath));
     FILE* f = NandFopen(hostPath, "wb");
     if (!f) {
         return NAND_RESULT_UNKNOWN;
@@ -429,6 +433,7 @@ extern "C" int32_t NANDDelete_HLE(uint32_t pathPtr) {
         return NAND_RESULT_NOEXISTS;
     }
     
+    const SaveSync::WriteScope saveWrite(SaveSync::IsSaveFile(hostPath));
     if (NandRemove(hostPath)) {
         return NAND_RESULT_OK;
     }
@@ -502,6 +507,8 @@ extern "C" int32_t NANDMove_HLE(uint32_t srcPathPtr, uint32_t dstPathPtr) {
         return NAND_RESULT_EXISTS;
     }
     OTHERM_NAND_TRACE("NANDMove '%s' -> '%s'%s\n", srcPath, dstPath, PathExists(dstHost) ? " (replaces the existing file)" : "");
+    // Save sync (save_sync.h): the game writes its save to /tmp and moves it into its save folder here.
+    const SaveSync::WriteScope saveWrite(SaveSync::IsSaveFile(dstHost) || SaveSync::IsSaveFile(srcHost));
 
     std::error_code ec;
     std::filesystem::rename(srcHost, dstHost, ec);

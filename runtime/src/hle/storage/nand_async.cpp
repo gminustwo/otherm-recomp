@@ -5,6 +5,7 @@
 
 #include "nand_internal.h"
 #include "save_state.h"
+#include "save_sync.h"
 
 // Guest callback dispatch: host NAND work completes synchronously, so an "async" call just
 // queues its guest completion callback here and an HLE pump dispatches it later.
@@ -360,6 +361,8 @@ int32_t CommitAndCloseFd(const char* who, int32_t fd, bool missingFdIsError) {
 
     const bool needsCommit = !commitPath.empty();
     const bool writable = needsCommit || mode >= 2;
+    // Save sync (save_sync.h): a write handle on a save file is finished here (a shadow is published over it).
+    const SaveSync::WriteScope saveWrite(writable && SaveSync::IsSaveFile(needsCommit ? commitPath : tempPath));
 
     // Only writable handles get the fsync: _commit/FlushFileBuffers fails on a handle that
     // was opened read-only.
