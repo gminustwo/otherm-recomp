@@ -196,12 +196,14 @@ set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/discord_presence.cpp"
 # HD movies: the IVF reader's small helpers (Le32, SeekTo...) stay out of the unity batches' shared namespace.
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/hd_movie.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 # Save sync: the recomp-saves engine (src/save_sync/, shared by the ports and kept as it is: its own file-local names
-# and socket headers) builds on its own, without the runtime's precompiled header; the port's side reads the
-# environment through <windows.h>.
+# and socket headers) builds on its own, without the runtime's precompiled header, as the C++17 it is written in
+# (its JSON type holds a vector of pairs of itself, which clang with libstdc++ refuses in C++20: the Linux build); the
+# port's side reads the environment through <windows.h>.
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/save_sync/recomp_saves_client.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/save_sync/recomp_saves_sync.cpp" PROPERTIES
     SKIP_UNITY_BUILD_INCLUSION ON
-    SKIP_PRECOMPILE_HEADERS ON)
+    SKIP_PRECOMPILE_HEADERS ON
+    COMPILE_OPTIONS "-std=gnu++17")
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/save_sync.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 # Match the optimization policy of the translated callers as well as their FP policy.
 set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/ppc_quantized.cpp" APPEND PROPERTY
