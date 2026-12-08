@@ -44,8 +44,9 @@ them in place.
   the mouse as the Wii pointer, real Wii Remotes over Bluetooth. The game's button prompts show the buttons of the
   controller you use (Xbox, PlayStation or Nintendo), or your keys and mouse buttons.
 - **Textures**: Dolphin-style texture packs, with optional prefetch.
-- **HD movies**: an upscaled copy of a movie plays in place of the game's 640x480 one, at any resolution and frame
-  rate (a 60 FPS copy plays at 60 FPS). See [HD movies](#hd-movies).
+- **HD cutscenes**: upscaled copies of the game's cutscenes play in place of its 640x480 ones, at any resolution and
+  frame rate (a 60 FPS copy plays at 60 FPS). Options > Mods downloads a ready-made set in 1080p, 1440p or 4K. See
+  [HD cutscenes](#hd-cutscenes).
 - **Saves**: imports your Dolphin save.
 - **Cheats**: infinite energy and missiles, 360-degree movement, a minimap that faces north, and Gecko codes (a
   Dolphin game .ini, or codes as pasted from a website, in the cheats folder; Options > Cheats shows them once saved).
@@ -60,7 +61,7 @@ Put a mod in `UserData/mods` (Options > Mods > **Open the mods folder**): its zi
 folder. A zip is unpacked once, at the next start, with its progress on the start screen; one added while the game
 runs is unpacked right away with Options > Mods > **Refresh**. Mods made for Dolphin's
 Riivolution work as they are, and their options (the ones Dolphin's Riivolution menu shows) are listed under the mod
-in Options > Mods. A mod can also hold HD copies of the movies (see [HD movies](#hd-movies)).
+in Options > Mods. A mod can also hold HD copies of the cutscenes (see [HD cutscenes](#hd-cutscenes)).
 
 **[Other M Redux](https://github.com/ShadowOne333/Metroid-Other-M-Redux)**: download `Other.M.Redux.zip` from its
 Releases page and put it in the mods folder as it is (or unpack it into a folder of its own there). Its models,
@@ -70,15 +71,23 @@ press 1; with the default controls, B and X on the controller), the stuck Sector
 the suit Samus has. Redux's optional Maxximum Edition soundtrack is off until you turn it on in Options > Mods.
 Redux's Classic Controller and Nunchuk support isn't needed here, as the port has its own controller support.
 
-## HD movies
+## HD cutscenes
 
-The game's movies (`movie/*.sfd` on the disc) are 640x480 at 29.97 FPS. An upscaled copy of one, made with your own
-tools from your own disc, plays in its place: put it in `UserData/movies` (Options > Textures > **Open the HD movies
-folder**) as `<name>.ivf`, named after the movie it replaces (`dm01to02.ivf` for `movie/dm01to02.sfd`). A copy is AV1
+**Download a set**: Options > Mods lists the game's cutscenes upscaled to **1080p** (5.3 GB), **1440p** (8.5 GB) and
+**4K** (17.7 GB), from archive.org. Pick one and it downloads in the background, with its progress on that page (you
+can play meanwhile), and plays as soon as it is in. Picking it while it downloads stops it; picking it again continues
+where it stopped, also after quitting the game. Every file is checked against the archive's checksum. The set
+becomes a mod of its own (`UserData/mods/Other M HD Movies 1080p` and so on, on and off in Options > Mods); picking
+its row once it is installed deletes it. Installing another quality turns the one before off. The download uses
+`curl`, which comes with Windows 10 and 11, macOS and SteamOS; it isn't offered on Android yet.
+
+**Your own copies**: the game's cutscene movies (`movie/*.sfd` on the disc) are 640x480 at 29.97 FPS. An upscaled
+copy of one, made with your own tools from your own disc, plays in its place: put it in `UserData/movies` (Options >
+Textures > **Open the HD cutscenes folder**) as `<name>.ivf`, named after the movie it replaces (`dm01to02.ivf` for `movie/dm01to02.sfd`). A copy is AV1
 video in an IVF file, 8 or 10 bits, at any size and frame rate: make it 16:9 (3840x2160, say) from the whole 640x480
 picture, which the game shows stretched to 16:9. A copy at twice the frame rate (59.94 FPS) plays at 60 FPS, as the
 game draws movies at 30. The game still plays its own movie underneath: its sound, subtitles, timing and skipping
-are unchanged, and the copy follows it frame by frame. Options > Textures > **HD movies** turns them off.
+are unchanged, and the copy follows it frame by frame. Options > Textures > **HD cutscenes** turns them off.
 
 A set of copies can also be shared as a mod: a folder with a `movies` folder in it, holding the `.ivf` files.
 
