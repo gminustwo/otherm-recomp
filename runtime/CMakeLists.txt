@@ -165,6 +165,18 @@ endif()
 # dependencies\dav1d (tools/fetch-dependencies.ps1).
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/Dav1d.cmake")
 
+# ffmpeg decodes .mp4 HD movie copies (src/hd_movie.cpp, Mp4Stream) when it is found on the system: without it the
+# copies stay .ivf (AV1, dav1d) only, exactly as before (macOS: brew ffmpeg; elsewhere: the distribution's ffmpeg).
+set(OTHERM_FFMPEG_FOUND 0)
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(OTHERM_FFMPEG QUIET IMPORTED_TARGET libavformat>=63 libavcodec>=63 libswscale>=10 libavutil>=59)
+    if(OTHERM_FFMPEG_FOUND)
+        set(OTHERM_FFMPEG_FOUND 1)
+    endif()
+endif()
+message(STATUS "HD movies: ffmpeg (mp4 copies) found = ${OTHERM_FFMPEG_FOUND}")
+
 set(OTHERM_TRANSLATED_COMPILE_JOBS 0 CACHE STRING
     "Cap on concurrently compiling translated shard TUs via a Ninja job pool (0 = uncapped). \
 Scheduling only - never affects output bytes, so it is deliberately outside the canonical flag fingerprint.")

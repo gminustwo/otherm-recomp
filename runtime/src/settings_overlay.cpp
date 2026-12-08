@@ -2193,7 +2193,7 @@ std::vector<OptRow> OptionsRows(int tab) {
             std::error_code error;
             std::filesystem::create_directories(HdMovie::Folder(), error);
             OpenFolder(HdMovie::Folder());
-        }, "An upscaled copy of movie/<name>.sfd goes here as <name>.ivf (AV1, any size and frame rate). A mod can "
+        }, "An upscaled copy of movie/<name>.sfd goes here as <name>.ivf or <name>.mp4 (AV1, any size and frame rate). A mod can "
            "carry copies too, in a movies folder of its own."});
     } else if (tab == kOptSaves) {
         TakePickedFolder();
