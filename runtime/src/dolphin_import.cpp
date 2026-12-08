@@ -3,6 +3,7 @@
 #include "nand_path.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
+#include "save_sync.h"
 #include "tray_icon.h"
 
 #include <aurora/aurora.h>
@@ -266,6 +267,7 @@ std::string ImportSave(const Save& from, fs::path& backup) {
     const fs::path target = RuntimeNandPath::DiscoverNandRootPath() / "title" / "00010000" / TitleFolder() / "data";
     if (!IsDirectory(from.data)) return "Dolphin's save folder is gone.";
     if (fs::equivalent(from.data, target, ec)) return "That is this game's own save folder.";
+    const SaveSync::WriteScope saveWrite(true);  // the save sync waits for the new save, then sends it up
     backup.clear();
     if (IsDirectory(target) && !fs::is_empty(target, ec)) {
         backup = RuntimeConfigFile::ApplicationDataDirectory() / "save_backups" / Stamp() / TitleFolder() / "data";
@@ -338,6 +340,7 @@ void ApplyTexturePacks() {
 
 void RestartGame() {
     TrayIcon::Remove();  // the new process adds its own
+    SaveSync::Finish();  // a save written just now goes up first
     // Back into the game, not the start screen (main.cpp LauncherWanted): the new process inherits this.
 #if defined(_WIN32)
     SetEnvironmentVariableW(L"OTHERM_SKIP_LAUNCHER", L"1");

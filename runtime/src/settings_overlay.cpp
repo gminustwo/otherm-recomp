@@ -17,6 +17,7 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "game_graphics_options.h"
 #include "runtime_config.h"
 #include "game_folder.h"
+#include "save_sync.h"
 #include "otherm_cheats.h"
 #include "otherm_minimap.h"
 #include "otherm_move.h"
@@ -1694,6 +1695,60 @@ void ApplySteamDeckPreset() {
     }
 }
 
+// Save sync with the player's save server (save_sync.h), on START and in Saves; nothing while it is off. When this
+// device and another both changed the save, both sides and the two answers, each asked again before it is done.
+void SaveSyncRows(std::vector<OptRow>& rows) {
+    using recomp_saves::Phase;
+    const recomp_saves::SyncStatus st = SaveSync::Status();
+    if (st.phase == Phase::Off) return;
+    const auto button = [](std::string label, std::function<void()> pick, std::string help) {
+        OptRow row{std::move(label), "", [pick = std::move(pick)](int d) {
+                       if (d == 0) pick();
+                   }, std::move(help)};
+        row.button = true;
+        return row;
+    };
+    static constexpr const char* kPhase[] = {"Off", "Checking", "Synced", "Uploading", "Downloading", "Pick a save", "Offline", "Failed"};
+    // An answer takes its rows away: the cursor goes back to the status, not onto whatever moves up (START's Quit).
+    const int statusRow = static_cast<int>(rows.size());
+    OptRow status{"Save sync", kPhase[static_cast<size_t>(st.phase)], nullptr, st.text};
+    if (st.phase == Phase::Conflict || st.phase == Phase::Failed) status.color = HudTheme::kOrange;
+    rows.push_back(status);
+    if (st.phase == Phase::Conflict) {
+        const std::string server = st.serverDevice.empty() ? std::string("Another device") : st.serverDevice;
+        rows.push_back({"This device's save", st.localWhen.empty() ? std::string("Changed") : "Changed " + st.localWhen, nullptr,
+                        "Changed here since this device last synced."});
+        rows.push_back({"The server's save", server + ", " + st.serverWhen, nullptr,
+                        "Revision " + std::to_string(st.serverRev) + (st.serverNote.empty() ? "" : ", " + st.serverNote) +
+                            ": saved on " + server + " since then."});
+        rows.push_back(button("Keep this device's save", [statusRow] {
+            g_optPrompt = OptPrompt{"KEEP THIS DEVICE'S SAVE?", "KEEP",
+                                    "It goes up over the server's, which stays in the server's history.", [statusRow] {
+                                        SaveSync::KeepLocal();
+                                        g_optRow = statusRow;
+                                    }};
+            g_optPromptChoice = 1;
+        }, "Sends the save on this device up to the server, over " + server + "'s."));
+        const bool booted = st.booted;
+        rows.push_back(button("Use the server's save", [booted, statusRow] {
+            g_optPrompt = OptPrompt{"USE THE SERVER'S SAVE?", "USE IT",
+                                    booted ? "It replaces the save here at the next start. This device's save is backed up first."
+                                           : "It replaces the save here. This device's save is backed up first.",
+                                    [statusRow] {
+                                        SaveSync::UseServer();
+                                        g_optRow = statusRow;
+                                    }};
+            g_optPromptChoice = 1;
+        }, booted ? "Replaces this device's save with " + server + "'s the next time the game starts."
+                  : "Replaces this device's save with " + server + "'s before the game starts."));
+    } else if ((st.phase == Phase::Offline || st.phase == Phase::Failed) && recomp_saves::active()) {
+        rows.push_back(button("Try again", [statusRow] {
+            SaveSync::Retry();
+            g_optRow = statusRow;
+        }, "Asks the save server again now."));
+    }
+}
+
 std::vector<OptRow> OptionsRows(int tab) {
     std::vector<OptRow> rows;
     if (tab == kOptGame) {
@@ -2149,6 +2204,7 @@ std::vector<OptRow> OptionsRows(int tab) {
                                 : std::string("Looked in Dolphin's folders on this computer (and the one picked below).")});
         rows.push_back({"The save here", mine.files > 0 ? "Last written " + DolphinImport::FormatDate(mine.newest) : "None yet", {},
                         DisplayPath(mine.data)});
+        SaveSyncRows(rows);
         const bool older = dolphin && mine.files > 0 && dolphin->newest < mine.newest;
         rows.push_back({"Import Dolphin's save", "", [dolphin, older](int d) {
             if (d != 0 || !dolphin) return;
@@ -2611,6 +2667,7 @@ std::vector<OptRow> LauncherStartRows() {
     if (!g_launcher.status.empty())
         rows.push_back(NoteRow(g_launcher.status, g_launcher.statusOk ? "" : "Game files picks another folder or image.",
                                g_launcher.statusOk ? HudTheme::kCyan : HudTheme::kOrange));
+    SaveSyncRows(rows);
     rows.push_back({"Start screen", OnOff(RuntimeConfigFile::ShowLauncher(true)), [](int) {
         RuntimeConfigFile::SetShowLauncher(!RuntimeConfigFile::ShowLauncher(true));
     }, "On: this screen comes up before the game boots. Off: the game boots straight away (this screen still comes up "
