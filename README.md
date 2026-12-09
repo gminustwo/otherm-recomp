@@ -176,7 +176,7 @@ An update replaces only the app and keeps all of it.
 
 Every start opens the start screen, in the style of the game's menus, before the game boots: **Play** starts the
 game, **Game files** says where the game's files are and sets them up from another folder, LB / RB reach the Options
-pages, and **Quit** closes it. It works with a controller (A picks, B goes back or up a folder), the keyboard and the
+pages, **Buy Me a Coffee** opens the developer's support page in your browser, and **Quit** closes it. It works with a controller (A picks, B goes back or up a folder), the keyboard and the
 mouse. To boot straight into the game, turn **Start screen** off (on the start screen, or in Options > Game), or
 start the program with `--play` (for example in a Steam shortcut's launch options). While the game is not set up,
 the start screen comes up anyway.
