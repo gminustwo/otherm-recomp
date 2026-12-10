@@ -29,4 +29,8 @@ bool InstallPackage(const std::string& path);
 // The device, for the log: maker and model, the chip, the Android version.
 std::string DeviceDescription();
 
+// How Android says the previous run ended (a crash, low memory, a signal, not responding, ...), for the log; "" when
+// it doesn't say.
+std::string LastExitReason();
+
 } // namespace AndroidBridge
