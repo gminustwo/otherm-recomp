@@ -1,6 +1,7 @@
 #include "texture_replacement.hpp"
 
 #include "../internal.hpp"
+#include "../gx/command_processor.hpp"
 #include "../gx/gx.hpp"
 #include "../system_info.hpp"
 #include "../webgpu/gpu.hpp"
@@ -1175,16 +1176,104 @@ std::shared_ptr<const ConvertedTexture> find_prefetched(const ReplacementIndexEn
   return it != s_prefetched.end() ? it->second : nullptr;
 }
 
+// Texture dumps are written by a thread of their own. A file write can take seconds (a slow disk, an antivirus checking
+// each new file), and the drawing thread waited for it: GitHub #51, Redux's movie before the Ridley fight gave a new
+// texture every frame and froze the game with dumping on. At most kDumpQueueMaxBytes of pictures wait; past that a
+// dump is left out and tried again the next time the game draws that texture.
+constexpr size_t kDumpQueueMaxBytes = size_t{64} << 20;
+struct PendingDump {
+  std::filesystem::path path;
+  uint32_t width = 0, height = 0;
+  ByteBuffer pixels;
+};
+std::mutex s_dumpMutex;
+std::condition_variable s_dumpWake;
+std::deque<PendingDump> s_dumpQueue;
+size_t s_dumpQueueBytes = 0;
+bool s_dumpStop = false;
+std::thread s_dumpThread;
+uint64_t s_dumpsWritten = 0, s_dumpsFailed = 0, s_dumpsLeftOut = 0, s_dumpsInMovies = 0;
+
+void dump_writer() noexcept {
+  std::unique_lock lock(s_dumpMutex);
+  while (true) {
+    s_dumpWake.wait(lock, [] { return s_dumpStop || !s_dumpQueue.empty(); });
+    if (s_dumpQueue.empty()) return;  // stopping, and everything asked for is written
+    PendingDump dump = std::move(s_dumpQueue.front());
+    s_dumpQueue.pop_front();
+    lock.unlock();
+    const bool written = dds::write_rgba8_dds(dump.path, dump.width, dump.height, dump.pixels);
+    lock.lock();
+    s_dumpQueueBytes -= dump.pixels.size();
+    ++(written ? s_dumpsWritten : s_dumpsFailed);
+  }
+}
+
+// Whether a picture of `bytes` fits in the queue now; when not, the caller leaves the texture out of the dumped set, so
+// it is tried again later. Asked before converting, so a full queue costs no conversions.
+bool dump_queue_has_room(uint64_t bytes) noexcept {
+  std::lock_guard lock(s_dumpMutex);
+  if (s_dumpQueueBytes + bytes > kDumpQueueMaxBytes) {
+    ++s_dumpsLeftOut;
+    static auto s_logged = std::chrono::steady_clock::time_point{};
+    if (const auto now = std::chrono::steady_clock::now(); now - s_logged > std::chrono::seconds(60)) {
+      s_logged = now;
+      Log.warn("texture dumps: the disk is behind ({} MiB waiting to be written): {} dump(s) put off so far, "
+               "tried again when the game draws them",
+               s_dumpQueueBytes >> 20, s_dumpsLeftOut);
+    }
+    return false;
+  }
+  return true;
+}
+
+// Only the thread that looks replacements up queues dumps, so the room dump_queue_has_room saw is still there.
+bool queue_dump(std::filesystem::path path, uint32_t width, uint32_t height, ByteBuffer pixels) noexcept {
+  {
+    std::lock_guard lock(s_dumpMutex);
+    s_dumpQueueBytes += pixels.size();
+    s_dumpQueue.push_back({std::move(path), width, height, std::move(pixels)});
+    if (!s_dumpThread.joinable()) {
+      s_dumpStop = false;
+      s_dumpThread = std::thread(dump_writer);
+    }
+  }
+  s_dumpWake.notify_one();
+  return true;
+}
+
+// Writes what is queued, then ends the writer (shutdown, a pack change).
+void stop_dump_writer() noexcept {
+  {
+    std::lock_guard lock(s_dumpMutex);
+    if (!s_dumpThread.joinable()) return;
+    s_dumpStop = true;
+  }
+  s_dumpWake.notify_all();
+  s_dumpThread.join();
+  std::lock_guard lock(s_dumpMutex);
+  s_dumpStop = false;
+  Log.info("texture dumps: {} written, {} failed, {} put off while the disk was behind, {} lookup(s) during movies "
+           "not dumped",
+           s_dumpsWritten, s_dumpsFailed, s_dumpsLeftOut, s_dumpsInMovies);
+}
+
+// False only while the writer's queue is full (the texture is tried again later); a texture that can't be converted
+// counts as done, as before, so it isn't converted again at every lookup.
 bool dump_editable_texture_dds(const RuntimeTextureKey& key, const GXTexObj_& obj) noexcept {
   const ArrayRef<uint8_t> texData{static_cast<const uint8_t*>(obj.data), UINT32_MAX};
   const uint32_t texWidth = obj.width();
   const uint32_t texHeight = obj.height();
+  const uint64_t rgbaBytes = calc_texture_size(wgpu::TextureFormat::RGBA8Unorm, texWidth, texHeight, 1);
+  if (!dump_queue_has_room(rgbaBytes)) {
+    return false;
+  }
 
   ConvertedTexture pixels;
   if (is_palette_format(obj.format())) {
     const TlutMetadata* tlut = get_loaded_tlut(obj);
     if (tlut == nullptr) {
-      return false;
+      return true;
     }
     pixels =
         convert_texture_palette(obj.format(), texWidth, texHeight, 1, texData, static_cast<GXTlutFmt>(tlut->format),
@@ -1193,24 +1282,27 @@ bool dump_editable_texture_dds(const RuntimeTextureKey& key, const GXTexObj_& ob
     pixels = convert_texture(obj.format(), texWidth, texHeight, 1, texData);
   }
 
-  const uint64_t rgbaBytes = calc_texture_size(wgpu::TextureFormat::RGBA8Unorm, texWidth, texHeight, 1);
-
   if (pixels.data.empty() || pixels.format != wgpu::TextureFormat::RGBA8Unorm || pixels.data.size() != rgbaBytes) {
-    return false;
+    return true;
   }
 
-  const auto path = s_dumpRoot / format_replacement_filename(key);
-  return dds::write_rgba8_dds(path, texWidth, texHeight, pixels.data);
+  return queue_dump(s_dumpRoot / format_replacement_filename(key), texWidth, texHeight, std::move(pixels.data));
 }
 
 bool report_missing_key(const RuntimeTextureKey& key, const GXTexObj_& obj) noexcept {
-  if (!s_reportedMisses.insert(key).second) {
+  if (s_reportedMisses.contains(key)) {
     return false;
   }
-
   if (g_config.allowTextureDumps) {
-    dump_editable_texture_dds(key, obj);
+    // A movie's frames are new textures every frame that never come back: dumping them only fills the folder with
+    // pictures no pack can use. A texture drawn during a movie and again later is dumped then.
+    if (aurora::gx::fifo::g_fullScreenMovie.load(std::memory_order_relaxed)) {
+      if (s_dumpsInMovies++ == 0) Log.info("texture dumps: none while a movie plays (its frames never come back)");
+      return false;
+    }
+    if (!dump_editable_texture_dds(key, obj)) return false;
   }
+  s_reportedMisses.insert(key);
   return true;
 }
 
@@ -1280,6 +1372,7 @@ void initialize() noexcept {
 void shutdown() noexcept {
   stop_load_workers();
   stop_prefetch();
+  stop_dump_writer();
   s_replacementIndex.clear();
   for (auto& icons : s_buttonIconIndex) icons.clear();
   for (auto& icons : s_buttonIconMenuIndex) icons.clear();
