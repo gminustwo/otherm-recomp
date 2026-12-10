@@ -31,6 +31,9 @@ them in place.
   cutscenes end through the game's own skip, the one it offers after you have seen a cutscene, so the game carries
   on exactly as after watching it. Options > Game > Skip cutscenes: **Any** (the default) or **Seen ones** (the
   game's own rule).
+- **Straight to the title**: the wrist-strap screen and the "Hold the Wii Remote horizontally" notice get A pressed
+  for you, so the title comes up a few seconds after the game starts. Options > Game > Startup screens: **Skip** (the
+  default) or **Show**.
 - **Fast-forward** (hold F or click the right stick, or other keys and buttons or none in Options > Controls; 2x to 8x
   or Max in Options > Game): the whole game speeds up together, movies, cutscenes, sound and timers alike, as in
   Dolphin. When the PC can't reach the chosen speed,

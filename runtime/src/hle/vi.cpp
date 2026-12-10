@@ -27,6 +27,7 @@
 
 void OthermMovieFrame();  // hle/otherm_movie.cpp: a movie no longer updated gives the ultrawide bars back
 void OthermCutsceneFrame();  // hle/otherm_cutscene.cpp: in-engine cutscenes (the game's own skip, logging)
+void OthermStartupFrame();   // hle/otherm_startup.cpp: A pressed on the two screens before the title (#23)
 void OthermAreaFrame();      // hle/otherm_area.cpp: where the player is ([area] lines, Discord's status)
 #include "standalone_save_state.h"
 
@@ -872,6 +873,7 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
     }
     OthermMovieFrame();
     OthermCutsceneFrame();
+    OthermStartupFrame();
     OthermAreaFrame();
 
     uint32_t preCb = 0;
