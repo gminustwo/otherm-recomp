@@ -122,6 +122,7 @@ struct RuntimeUserConfig {
     std::optional<bool> saveAnywhere;         // [game] save_anywhere: Options > Game has "Save game"
     std::optional<bool> checkUpdates;         // [game] check_updates: look for a new release at start
     std::optional<bool> showLauncher;         // [game] show_launcher: the start screen before the game boots
+    std::optional<bool> skipStartupScreens;   // [game] skip_startup_screens (hle/otherm_startup.cpp)
     std::optional<bool> infiniteEnergy;       // [cheats] infinite_energy (otherm_cheats.h)
     std::optional<bool> infiniteMissiles;     // [cheats] infinite_missiles
     std::optional<bool> analogMovement;       // [cheats] analog_movement: 360-degree movement from the stick
@@ -531,6 +532,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.saveAnywhere = FindConfigValue<bool>(document, "game", "save_anywhere");
     config.checkUpdates = FindConfigValue<bool>(document, "game", "check_updates");
     config.showLauncher = FindConfigValue<bool>(document, "game", "show_launcher");
+    config.skipStartupScreens = FindConfigValue<bool>(document, "game", "skip_startup_screens");
     config.infiniteEnergy = FindConfigValue<bool>(document, "cheats", "infinite_energy");
     config.infiniteMissiles = FindConfigValue<bool>(document, "cheats", "infinite_missiles");
     config.analogMovement = FindConfigValue<bool>(document, "cheats", "analog_movement");
@@ -1159,6 +1161,17 @@ inline bool SetShowLauncher(bool value) {
     return WriteSetting("game", "show_launcher", value ? "true" : "false");
 }
 
+// Options > Game > Startup screens (hle/otherm_startup.cpp, GitHub #23): the wrist-strap screen and the "Hold the Wii
+// Remote horizontally" notice get A pressed for the player, so the title comes up a few seconds after the game starts.
+inline bool SkipStartupScreens(bool fallback = true) {
+    return Get().skipStartupScreens.value_or(fallback);
+}
+
+inline bool SetSkipStartupScreens(bool value) {
+    Mutable().skipStartupScreens = value;
+    return WriteSetting("game", "skip_startup_screens", value ? "true" : "false");
+}
+
 inline bool SaveAnywhere(bool fallback = true) {
     return Get().saveAnywhere.value_or(fallback);
 }
@@ -1544,6 +1557,9 @@ inline void LogLoadedConfig() {
             }
             if (config.skipAnyCutscene) {
                 std::cout << " skip_cutscenes=" << (*config.skipAnyCutscene ? "any" : "seen");
+            }
+            if (config.skipStartupScreens) {
+                std::cout << " skip_startup_screens=" << (*config.skipStartupScreens ? "true" : "false");
             }
             if (config.japaneseVoices) {
                 std::cout << " voices=" << (*config.japaneseVoices ? "jp" : "en");

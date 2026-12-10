@@ -1889,6 +1889,11 @@ std::vector<OptRow> OptionsRows(int tab) {
             RuntimeConfigFile::SetSkipAnyCutscene(!RuntimeConfigFile::SkipAnyCutscene(true));
         }, "Start, A, LB or Backspace (or - as in the game) skip a cutscene the way the game itself skips one. Any: "
            "every cutscene. Seen ones: only those the game allows, seen before or once the game is cleared."});
+        rows.push_back({"Startup screens", RuntimeConfigFile::SkipStartupScreens(true) ? "Skip" : "Show", [](int) {
+            RuntimeConfigFile::SetSkipStartupScreens(!RuntimeConfigFile::SkipStartupScreens(true));
+        }, "The wrist-strap screen and the \"Hold the Wii Remote horizontally\" notice before the title. Skip: A is "
+           "pressed for you on each, so the title comes up a few seconds after the game starts. Show: they wait for "
+           "you, as on the Wii. Takes effect at the next start."});
         // Voices, text and subtitles each in their own language (hle/otherm_language.cpp). The game's language index:
         // 0 JP, 1 US, 2 DE, 3 FR, 4 ES, 5 IT, 6 US French, 7 US Spanish; -1 the game's own setting, -2 subtitles off.
         static constexpr int32_t kTextChoices[] = {-1, 1, 0, 6, 7, 3, 4, 2, 5};
