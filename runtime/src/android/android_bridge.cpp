@@ -147,6 +147,20 @@ std::string DeviceDescription() {
     return text;
 }
 
+std::string LastExitReason() {
+    std::string text;
+    WithActivityClass("lastExitReason", "()Ljava/lang/String;", [&](JNIEnv* env, jclass type, jmethodID method) {
+        auto value = static_cast<jstring>(env->CallStaticObjectMethod(type, method));
+        if (value == nullptr) return;
+        if (const char* chars = env->GetStringUTFChars(value, nullptr)) {
+            text = chars;
+            env->ReleaseStringUTFChars(value, chars);
+        }
+        env->DeleteLocalRef(value);
+    });
+    return text;
+}
+
 } // namespace AndroidBridge
 
 // aurora/lib/window.cpp: whether the drawing surface can be drawn on (its JNI name is for a patched SDLSurface.java;

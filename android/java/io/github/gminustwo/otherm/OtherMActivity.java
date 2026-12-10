@@ -4,6 +4,8 @@
 package io.github.gminustwo.otherm;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
@@ -28,6 +30,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLSurface;
@@ -301,6 +304,75 @@ public class OtherMActivity extends SDLActivity {
             if (confirm != null) startActivity(confirm);
         } else if (status != PackageInstaller.STATUS_SUCCESS) {
             Log.w(TAG, "the update was not installed: " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+        }
+    }
+
+    // --- the previous run ----------------------------------------------------------------------------------------------
+    /**
+     * How Android says the app's previous run ended (Android 11+ keeps it), for the log: GitHub #43, the app closed about
+     * a minute after starting with nothing in its own log, which a crash, the low-memory killer, a signal or "not
+     * responding" would all look like. "" when Android has nothing.
+     */
+    public static String lastExitReason() {
+        try {
+            final ActivityManager manager = (ActivityManager) mSingleton.getSystemService(Context.ACTIVITY_SERVICE);
+            final List<ApplicationExitInfo> exits = manager.getHistoricalProcessExitReasons(null, 0, 1);
+            if (exits == null || exits.isEmpty()) return "";
+            final ApplicationExitInfo exit = exits.get(0);
+            final long secondsAgo = (System.currentTimeMillis() - exit.getTimestamp()) / 1000;
+            final StringBuilder text = new StringBuilder();
+            text.append(exitReasonName(exit.getReason())).append(" (status ").append(exit.getStatus()).append(")");
+            if (exit.getDescription() != null) text.append(": ").append(exit.getDescription());
+            text.append("; pid ").append(exit.getPid()).append(", ").append(secondsAgo).append(" s ago, ");
+            text.append(exit.getImportance() <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+                            ? "in the foreground" : "in the background");
+            text.append(", memory ").append(exit.getPss() / 1024).append(" MiB (PSS), ")
+                .append(exit.getRss() / 1024).append(" MiB (RSS)");
+            // Not responding: what the app's main (UI) thread was doing when Android gave up on it.
+            if (exit.getReason() == ApplicationExitInfo.REASON_ANR) {
+                try (InputStream trace = exit.getTraceInputStream()) {
+                    if (trace != null) text.append(mainThreadStack(readText(trace)));
+                }
+            }
+            return text.toString();
+        } catch (Throwable error) {
+            return "unknown (" + error + ")";
+        }
+    }
+
+    /** The "main" thread's part of an ANR trace (at most 40 lines), each line on its own log line. */
+    private static String mainThreadStack(String trace) {
+        final StringBuilder out = new StringBuilder();
+        int lines = 0;
+        boolean inMain = false;
+        for (String line : trace.split("\n")) {
+            if (!inMain) {
+                inMain = line.startsWith("\"main\"");
+                if (!inMain) continue;
+            } else if (line.trim().isEmpty() || ++lines > 40) {
+                break;
+            }
+            out.append("\n  ").append(line);
+        }
+        return out.length() > 0 ? "\n  main thread:" + out : "";
+    }
+
+    private static String exitReasonName(int reason) {
+        switch (reason) {
+            case ApplicationExitInfo.REASON_EXIT_SELF: return "it quit";
+            case ApplicationExitInfo.REASON_SIGNALED: return "a signal";
+            case ApplicationExitInfo.REASON_LOW_MEMORY: return "low memory (Android closed it)";
+            case ApplicationExitInfo.REASON_CRASH: return "a crash (Java)";
+            case ApplicationExitInfo.REASON_CRASH_NATIVE: return "a crash (native)";
+            case ApplicationExitInfo.REASON_ANR: return "not responding";
+            case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE: return "it failed to start";
+            case ApplicationExitInfo.REASON_PERMISSION_CHANGE: return "a permission change";
+            case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: return "too much CPU or other resources";
+            case ApplicationExitInfo.REASON_USER_REQUESTED: return "the user closed it";
+            case ApplicationExitInfo.REASON_USER_STOPPED: return "the user stopped it";
+            case ApplicationExitInfo.REASON_DEPENDENCY_DIED: return "a process it needs ended";
+            case ApplicationExitInfo.REASON_OTHER: return "the system closed it";
+            default: return "reason " + reason;
         }
     }
 

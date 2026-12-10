@@ -1590,6 +1590,8 @@ int RuntimeMain(int argc, char** argv) {
 #endif
 #if defined(__ANDROID__)
         RT_LOGF(RT_TAG_RUNTIME, "device: %s\n", AndroidBridge::DeviceDescription().c_str());
+        if (const auto exit = AndroidBridge::LastExitReason(); !exit.empty())
+            RT_LOGF(RT_TAG_RUNTIME, "previous run ended: %s\n", exit.c_str());
         if (const auto line = RuntimePlatform::PinCurrentThreadToFastCores(); !line.empty())
             RT_LOGF(RT_TAG_RUNTIME, "fast cores %s\n", line.c_str());
 #endif

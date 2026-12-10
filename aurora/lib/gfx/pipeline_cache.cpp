@@ -69,9 +69,17 @@ constexpr size_t MaxQueuedPipelineBuilds = 256;
 // First-use compilation works best as a short parallel burst. Leave two logical processors for the
 // render and game threads, and cap large hosts to limit driver submissions and memory use.
 constexpr size_t ReservedLogicalProcessors = 2;
+#if defined(__ANDROID__)
+// A phone's graphics driver compiles inside the app's process, so every compile at once costs memory and heat. Other M
+// GitHub #43: phones closed about a minute into the seed's prewarm, then on six threads (a guess that this is why, not
+// confirmed: the log now says why Android ended the previous run). Two threads prewarm; first-use compiles get four.
+constexpr size_t MaxPipelineWorkers = 4;
+constexpr size_t MaxBackgroundPipelineWorkers = 2;
+#else
 constexpr size_t MaxPipelineWorkers = 22;
 // Cached clear and GX pipelines are prewarmed using the full worker pool.
 constexpr size_t MaxBackgroundPipelineWorkers = MaxPipelineWorkers;
+#endif
 // For synchronous pipeline fallback (OpenGL)
 #ifdef NDEBUG
 constexpr size_t BuildPipelinesPerFrame = 5;
@@ -1250,8 +1258,8 @@ void initialize_pipeline_cache() {
     for (size_t i = 0; i < workerCount; ++i) {
       g_pipelineThreads.emplace_back(pipeline_worker);
     }
-    Log.info("Enabled {} priority pipeline compilation workers ({} background prewarm)",
-             workerCount, MaxBackgroundPipelineWorkers);
+    Log.info("Enabled {} pipeline compilation workers ({} of them for the background prewarm)", workerCount,
+             std::min(workerCount, MaxBackgroundPipelineWorkers));
   }
 
   load_pipeline_cache();
