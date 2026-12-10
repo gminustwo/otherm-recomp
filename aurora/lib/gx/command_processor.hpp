@@ -3,7 +3,12 @@
 #include "dolphin/gx/GXEnum.h"
 #include "../internal.hpp"
 
+#include <atomic>
+
 namespace aurora::gx::fifo {
+
+// Other M: true while a full-screen movie is up (AuroraSetFullScreenMovie).
+extern std::atomic<bool> g_fullScreenMovie;
 
 // Reset the CP write-deduplication state whenever the GX shadow state is reinitialized.
 void reset_cp_register_cache();
