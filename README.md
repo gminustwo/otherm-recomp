@@ -231,8 +231,8 @@ mouse for a mouse button); they follow whichever you used last.
 ## Reporting a problem
 
 Open an issue on the [Issues](https://github.com/gminustwo/otherm-recomp/issues/new/choose) page and pick **Bug
-report** (or **Feature request** for an idea): the form asks for what helps. Please check the open issues first, and
-report one problem per issue. What to have at hand:
+report**: the form asks for what helps. Please check the open issues first, and report one problem per issue. What to
+have at hand:
 
 - **The version**: Options (Start + Back together, or F1) > Game > Update, e.g. "v0.1.0". It is also on the log's
   first line.
@@ -259,6 +259,10 @@ report one problem per issue. What to have at hand:
 
 A save state from just before the problem can help too, but states only load into the build that made them: mention
 that you have one, and we'll ask for it if needed.
+
+Ideas and feature requests go on
+[Discussions > Feature Requests](https://github.com/gminustwo/otherm-recomp/discussions/categories/feature-requests)
+instead, where others can upvote them; if someone asked already, upvote theirs.
 
 ## Building
 
