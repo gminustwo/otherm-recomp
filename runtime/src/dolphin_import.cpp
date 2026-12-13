@@ -4,6 +4,7 @@
 #include "runtime_config.h"
 #include "runtime_log.h"
 #include "save_sync.h"
+#include "cpu_speed.h"
 #include "tray_icon.h"
 
 #include <aurora/aurora.h>
@@ -340,6 +341,7 @@ void ApplyTexturePacks() {
 
 void RestartGame() {
     TrayIcon::Remove();  // the new process adds its own
+    CpuSpeed::Restore(true);
     SaveSync::Finish();  // a save written just now goes up first
     // Back into the game, not the start screen (main.cpp LauncherWanted): the new process inherits this.
 #if defined(_WIN32)

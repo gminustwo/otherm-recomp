@@ -80,6 +80,7 @@ extern "C" void PAD_HLE_SetRumbleEnabled(bool enabled);
 #include <aurora/aurora.h>
 #include <aurora/gfx.h>
 #include "updater.h"
+#include "cpu_speed.h"
 #include "discord_presence.h"
 #include "hd_movie.h"
 #include "mod_install.h"
@@ -1970,6 +1971,12 @@ std::vector<OptRow> OptionsRows(int tab) {
         }, "Shows Other M, the area you are in and the time played on your Discord profile while the Discord app "
            "runs on this PC."});
 #endif
+        if (CpuSpeed::Available()) {
+            rows.push_back({"Full CPU speed", OnOff(RuntimeConfigFile::FullCpuSpeed()) + " (" + CpuSpeed::Status() + ")", [](int) {
+                CpuSpeed::SetEnabled(!RuntimeConfigFile::FullCpuSpeed());
+            }, "SteamOS holds the processor at its base speed. On: full speed while the game runs, back to SteamOS's own "
+               "choice when it ends. It can shorten the pauses between rooms, but the battery drains faster."});
+        }
         if (!g_launcher.active) {  // the start screen has this row on its START page
             rows.push_back({"Start screen", OnOff(RuntimeConfigFile::ShowLauncher(true)), [](int) {
                 RuntimeConfigFile::SetShowLauncher(!RuntimeConfigFile::ShowLauncher(true));

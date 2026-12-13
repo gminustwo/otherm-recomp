@@ -83,6 +83,7 @@
 #include "dolphin_import.h"
 #include "graphics_info.h"
 #include "vulkan_probe.h"
+#include "cpu_speed.h"
 #include "tray_icon.h"
 #include "discord_presence.h"
 #include "button_icons.h"
@@ -773,6 +774,7 @@ std::string FormatHostStackTrace(unsigned framesToSkip) {
 void WriteFatalLogImpl(std::string_view reason, std::string_view extraDetails = {},
                        const uint32_t* missingGuestTarget = nullptr) {
     TrayIcon::Remove();  // every fatal path comes through here before the process ends
+    CpuSpeed::Restore();
     const std::filesystem::path runDirectory = GetRunLogDirectory();
     std::string fileName = "crash_";
     fileName.append(reason);
@@ -1808,6 +1810,7 @@ int RuntimeMain(int argc, char** argv) {
         settings_overlay::InitializeRuntimeSettings();
         TrayIcon::Start();  // after InitializeRuntimeSettings read the version for its tooltip
         DiscordPresence::Start();
+        CpuSpeed::Start();
         static constexpr const char* kAspectNames[] = {"original 4:3", "16:9", "fill", "cinematic 2.39:1"};
         RT_LOG(RT_TAG_CONFIG) << "display aspect=" << kAspectNames[displaySettings.aspect]
                   << " SCGetAspectRatio=" << (configWidescreen ? 1 : 0)
