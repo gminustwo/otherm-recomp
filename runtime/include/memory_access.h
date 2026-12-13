@@ -244,6 +244,16 @@ OTHERM_MEMORY_FORCE_INLINE uint8_t* ResolveRangeHost(uint32_t base, int32_t minO
     return OTHERM_FLAT_GUEST_BASE + guestStart;
 }
 
+// A range on the guest's stack, where the translator followed the base back to r1 (RegisterTrafficOptimizer): always
+// ordinary RAM, so nothing to check, and telling the compiler so drops the test at every access too.
+OTHERM_MEMORY_FORCE_INLINE uint8_t* ResolveStackRangeHost(uint32_t base, int32_t minOffset, uint32_t length,
+                                                          bool needsRead, bool needsWrite) {
+    if (GuestFlat::RequiresCheckedAccess()) return ResolveRangeHost(base, minOffset, length, needsRead, needsWrite);
+    uint8_t* host = OTHERM_FLAT_GUEST_BASE + (base + static_cast<uint32_t>(minOffset));
+    if (host == nullptr) __builtin_unreachable();
+    return host;
+}
+
 // Guest-address byte order. Distinct from isa/big_endian.h, which is the
 // host-pointer codec; do not "unify" them.
 inline uint16_t ByteSwap16(uint16_t value) {
