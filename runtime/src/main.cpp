@@ -1521,6 +1521,13 @@ static void TerminateHandler() {
     } else {
         terminateDetails = "std::terminate() without current exception.";
     }
+    // Out of memory or not: the question every such report raises. Asking may fail for want of memory itself.
+    try {
+        const std::string memory = MemoryReport::DescribeForCrash();
+        RT_LOG(RT_TAG_RUNTIME) << "Memory at this point: " << memory << std::endl;
+        terminateDetails.append("\nMemory at this point: ").append(memory);
+    } catch (...) {
+    }
     ShowRuntimeFatalPopup("an unhandled C++ exception occurred", terminateDetails);
     const std::string hostStackSummary = FormatHostStackTrace(1);
     if (!hostStackSummary.empty()) {

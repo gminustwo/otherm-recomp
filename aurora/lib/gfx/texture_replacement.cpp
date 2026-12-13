@@ -535,6 +535,7 @@ static std::optional<ConvertedTexture> make_uploadable(ConvertedTexture tex, con
     outSize += uint64_t(std::max(tex.width >> mip, 1u)) * std::max(tex.height >> mip, 1u) * 4u;
   }
   ByteBuffer out{static_cast<size_t>(outSize)};
+  if (out.empty()) return std::nullopt;
   size_t in = 0, at = 0;
   for (uint32_t mip = 0; mip < tex.mips; ++mip) {
     const uint32_t w = std::max(tex.width >> mip, 1u), h = std::max(tex.height >> mip, 1u);
@@ -619,6 +620,9 @@ std::optional<ConvertedTexture> load_replacement(const ReplacementIndexEntry& en
   }
 
   ByteBuffer blob{static_cast<size_t>(n)};
+  if (blob.empty()) {
+    return std::nullopt;
+  }
   uint8_t* const dst = blob.data();
   uint64_t o = 0;
   const auto append = [&](const ByteBuffer& d) noexcept -> bool {
@@ -1412,6 +1416,9 @@ void register_tlut(const GXTlutObj* obj, const void* data, GXTlutFmt format, uin
 
   const size_t sz = static_cast<size_t>(entries) * 2;
   ByteBuffer buffer{sz};
+  if (buffer.size() != sz) {
+    return;
+  }
   std::memcpy(buffer.data(), static_cast<const uint8_t*>(data), sz);
   s_pendingTluts[obj] = {
       .size = static_cast<uint32_t>(entries) * 2,

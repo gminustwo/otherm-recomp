@@ -23,6 +23,7 @@ struct ConvertedTexture {
   uint32_t mips = 1;
   ByteBuffer data;
   bool hasArbitraryMips = false;
+  bool outOfMemory = false;  // data is empty for want of memory, not because there was nothing to convert
 };
 
 ConvertedTexture convert_texture(u32 format, uint32_t width, uint32_t height, uint32_t mips, ArrayRef<uint8_t> data);

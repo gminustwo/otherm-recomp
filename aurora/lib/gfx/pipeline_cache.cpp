@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <string_view>
 #include <chrono>
@@ -19,6 +20,10 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 #include <SDL3/SDL_iostream.h>
 #include <aurora/gfx.h>
@@ -43,6 +48,7 @@ struct PendingPipeline {
   PipelineRef hash;
   uint32_t firstFrameUsed = UINT32_MAX;
   NewPipelineCallback create;
+  bool preload = false;  // from the cache at startup, and no draw has asked for it yet
 };
 
 struct PipelineCacheWrite {
@@ -80,6 +86,27 @@ constexpr size_t MaxPipelineWorkers = 22;
 // Cached clear and GX pipelines are prewarmed using the full worker pool.
 constexpr size_t MaxBackgroundPipelineWorkers = MaxPipelineWorkers;
 #endif
+// Phones compile only the start of the bundled list ahead, plus what this phone has drawn itself (its own pipelines
+// are kept in pipeline_cache.db as everywhere), and stop early when memory runs short: #43's log (Galaxy S25+) grew by
+// 1.5 GiB in two and a half minutes of prewarm and the start before it ended with "mmap failed: Out of memory" with
+// gigabytes free. The rest compile when a scene first needs them.
+constexpr int PhoneSeedPipelines = 3000;
+constexpr size_t PhonePrewarmGrowthMiB = 1000;  // the game itself loads about half of that meanwhile
+// The schema value of a phone's own database: one written by an earlier version holds the whole list and is rebuilt.
+constexpr int PhonePipelineCacheSchema = PipelineCacheSchema + 1000;
+// AURORA_PHONE_PREWARM=1 does the same on a PC (tests; it rebuilds that folder's pipeline_cache.db).
+static bool phone_prewarm() {
+#if defined(__ANDROID__)
+  return true;
+#else
+  static const bool test = [] {
+    const char* value = std::getenv("AURORA_PHONE_PREWARM");
+    return value != nullptr && value[0] == '1';
+  }();
+  return test;
+#endif
+}
+static int local_pipeline_cache_schema() { return phone_prewarm() ? PhonePipelineCacheSchema : PipelineCacheSchema; }
 // For synchronous pipeline fallback (OpenGL)
 #ifdef NDEBUG
 constexpr size_t BuildPipelinesPerFrame = 5;
@@ -348,6 +375,7 @@ struct AtomicStatRef {
   void operator--() { __atomic_fetch_sub(&ref, 1, __ATOMIC_RELAXED); }
   void operator++(int) { __atomic_fetch_add(&ref, 1, __ATOMIC_RELAXED); }
   void operator--(int) { __atomic_fetch_sub(&ref, 1, __ATOMIC_RELAXED); }
+  void operator-=(uint32_t n) { __atomic_fetch_sub(&ref, n, __ATOMIC_RELAXED); }
   void operator=(uint32_t val) { __atomic_store_n(&ref, val, __ATOMIC_RELAXED); }
   uint32_t load() const { return __atomic_load_n(&ref, __ATOMIC_RELAXED); }
 };
@@ -472,6 +500,9 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
       }
     } else if (g_pendingPipelines.contains(hash)) {
       auto* pending = touch_pending_pipeline(hash, g_pipelineFrameActive);
+      if (pending != nullptr && !cachePreload) {
+        pending->preload = false;
+      }
       if (pending != nullptr && firstFrameUsed < pending->firstFrameUsed) {
         pending->firstFrameUsed = firstFrameUsed;
         if (persist) {
@@ -504,6 +535,7 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
               .hash = hash,
               .firstFrameUsed = firstFrameUsed,
               .create = std::move(cb),
+              .preload = cachePreload,
           };
           if (queueFront) {
             targetQueue.emplace_front(std::move(pending));
@@ -655,10 +687,17 @@ static void seed_pipeline_cache() {
     sqlite3_close(seedDb);
   };
 
-  auto ret = sqlite3_prepare_v3(seedDb,
-                                "SELECT type, hash, config_version, config_size, config, first_frame_used "
-                                "FROM pipeline_cache",
-                                -1, 0, &seedStmt, nullptr);
+  std::string seedQuery =
+      "SELECT type, hash, config_version, config_size, config, first_frame_used FROM pipeline_cache";
+  if (phone_prewarm()) {
+    // Through the load order index: a sort of the whole rows would want a temporary file, which this read-only reader
+    // can't make ("unable to open database file", and the list stayed empty).
+    sqlite::exec(seedDb, "PRAGMA temp_store=MEMORY;");
+    seedQuery += fmt::format(" WHERE type <> {0} OR rowid IN (SELECT rowid FROM pipeline_cache WHERE type = {0} "
+                             "AND config_version = {1} ORDER BY first_frame_used LIMIT {2})",
+                             underlying(ShaderType::GX), gx::GXPipelineConfigVersion, PhoneSeedPipelines);
+  }
+  auto ret = sqlite3_prepare_v3(seedDb, seedQuery.c_str(), -1, 0, &seedStmt, nullptr);
   if (ret != SQLITE_OK) {
     Log.warn("Failed to read bundled pipeline cache rows from '{}': {}", seedPath, sqlite3_errmsg(seedDb));
     closeSeed();
@@ -790,7 +829,8 @@ static bool prepare_pipeline_cache_db() {
 
     bool schemaMatch = false;
     if (!schemaFailed) {
-      const auto schemaQuery = fmt::format("SELECT 1 FROM aurora_schema WHERE value = {}", PipelineCacheSchema);
+      const auto schemaQuery =
+          fmt::format("SELECT 1 FROM aurora_schema WHERE value = {}", local_pipeline_cache_schema());
       ret = sqlite::exec(g_pipelineCacheDb, schemaQuery.c_str(),
                          [&schemaMatch](int, char**, char**) { schemaMatch = true; });
       if (ret != SQLITE_OK) {
@@ -815,7 +855,7 @@ CREATE INDEX pipeline_cache_load_order_idx
   ON pipeline_cache(type, config_version, first_frame_used);
 DELETE FROM aurora_schema;
 INSERT INTO aurora_schema VALUES ({});)",
-          PipelineCacheSchema);
+          local_pipeline_cache_schema());
       ret = sqlite::exec(g_pipelineCacheDb, schemaSql.c_str());
       if (ret != SQLITE_OK) {
         Log.error("Failed to initialize pipeline cache schema: {}", sqlite3_errmsg(g_pipelineCacheDb));
@@ -993,7 +1033,7 @@ static std::atomic_bool g_prewarmActive{false};
 // changed, which froze the first frames after the startup cover lifted (Other M NOTES.md 2026-11-24).
 static std::atomic_bool g_prewarmPending{false};
 static std::chrono::steady_clock::time_point g_prewarmStart{};
-static uint32_t g_prewarmCount = 0;
+static std::atomic_uint32_t g_prewarmCount{0};
 
 static void note_pipeline_queue_drained() {
   if (!g_prewarmActive.exchange(false, std::memory_order_acq_rel)) {
@@ -1008,7 +1048,7 @@ static void note_pipeline_queue_drained() {
   const auto stats = webgpu::blob_cache_stats();
   Log.info("Pipeline prewarm finished: {} pipelines in {:.1f} s (Dawn blob cache: {}/{} hits, {} stores, {:.1f} MiB "
            "loaded)",
-           g_prewarmCount, elapsed.count() / 1000.0, stats.hits, stats.lookups, stats.stores,
+           g_prewarmCount.load(), elapsed.count() / 1000.0, stats.hits, stats.lookups, stats.stores,
            static_cast<double>(stats.hitBytes) / (1024.0 * 1024.0));
   g_prewarmPending.store(false, std::memory_order_release);
 }
@@ -1037,6 +1077,93 @@ static void compile_pending_pipeline(PendingPipeline pending) {
   }
 }
 
+struct PrewarmMemory {
+  size_t processMiB = 0;
+  size_t freeMiB = 0;
+  size_t totalMiB = 0;
+  size_t mappings = 0;
+  size_t maxMappings = 65530;  // Linux's default; a process past it gets "Out of memory" from mmap with memory to spare
+};
+
+static PrewarmMemory read_prewarm_memory() {
+  PrewarmMemory memory;
+#if defined(__linux__)
+  char buffer[4096];
+  if (FILE* file = std::fopen("/proc/self/statm", "r")) {
+    unsigned long long size = 0, resident = 0;
+    if (std::fscanf(file, "%llu %llu", &size, &resident) == 2) {
+      memory.processMiB = static_cast<size_t>(resident * static_cast<unsigned long long>(sysconf(_SC_PAGESIZE)) >> 20);
+    }
+    std::fclose(file);
+  }
+  if (FILE* file = std::fopen("/proc/meminfo", "r")) {
+    unsigned long long kib = 0;
+    while (std::fgets(buffer, sizeof(buffer), file) != nullptr) {
+      if (std::sscanf(buffer, "MemTotal: %llu", &kib) == 1) memory.totalMiB = static_cast<size_t>(kib >> 10);
+      if (std::sscanf(buffer, "MemAvailable: %llu", &kib) == 1) memory.freeMiB = static_cast<size_t>(kib >> 10);
+    }
+    std::fclose(file);
+  }
+  if (FILE* file = std::fopen("/proc/self/maps", "r")) {
+    size_t got = 0;
+    while ((got = std::fread(buffer, 1, sizeof(buffer), file)) > 0) {
+      memory.mappings += static_cast<size_t>(std::count(buffer, buffer + got, '\n'));
+    }
+    std::fclose(file);
+  }
+  if (FILE* file = std::fopen("/proc/sys/vm/max_map_count", "r")) {
+    unsigned long long most = 0;
+    if (std::fscanf(file, "%llu", &most) == 1 && most > 0) memory.maxMappings = static_cast<size_t>(most);
+    std::fclose(file);
+  }
+#endif
+  return memory;
+}
+
+static PrewarmMemory g_prewarmStartMemory;
+static std::atomic_uint32_t g_prewarmBuilt{0};
+
+// Phones: after every 100 pipelines compiled ahead, whether memory still allows more. If not, the rest of the bundled
+// list is dropped; what play has asked for stays queued.
+static void check_phone_prewarm() {
+  if (!phone_prewarm() || !g_prewarmActive.load(std::memory_order_acquire)) return;
+  const uint32_t built = ++g_prewarmBuilt;
+  if (built % 100 != 0) return;
+  static const size_t growthLimit = [] {
+    const char* value = std::getenv("AURORA_TEST_PREWARM_GROWTH");
+    return value != nullptr ? static_cast<size_t>(std::atoi(value)) : PhonePrewarmGrowthMiB;
+  }();
+  const PrewarmMemory now = read_prewarm_memory();
+  const char* reason = nullptr;
+  if (now.processMiB > g_prewarmStartMemory.processMiB + growthLimit) reason = "the game's memory grew too much";
+  else if (now.totalMiB != 0 && now.freeMiB != 0 && now.freeMiB < now.totalMiB / 6) reason = "little memory is free";
+  else if (now.mappings > now.maxMappings / 10 * 6) reason = "the graphics driver holds too many memory mappings";
+  if (reason == nullptr && built % 500 != 0) return;
+  Log.info("Pipeline prewarm: {} built; this process {} MiB (at the start {}), {} of {} MiB free, {} memory mappings "
+           "(at the start {}, limit {})",
+           built, now.processMiB, g_prewarmStartMemory.processMiB, now.freeMiB, now.totalMiB, now.mappings,
+           g_prewarmStartMemory.mappings, now.maxMappings);
+  if (reason == nullptr) return;
+  size_t dropped = 0;
+  {
+    std::lock_guard lock{g_pipelineMutex};
+    for (auto it = g_backgroundPipelines.begin(); it != g_backgroundPipelines.end();) {
+      if (!it->preload) {
+        ++it;
+        continue;
+      }
+      g_pendingPipelines.erase(it->hash);
+      it = g_backgroundPipelines.erase(it);
+      ++dropped;
+    }
+  }
+  if (dropped == 0) return;
+  g_prewarmCount -= static_cast<uint32_t>(dropped);
+  queuedPipelines -= static_cast<uint32_t>(dropped);
+  Log.warn("Pipeline prewarm stopped: {}. {} pipelines are left to compile when a scene needs them", reason, dropped);
+  g_pipelineCv.notify_all();
+}
+
 static void pipeline_worker() {
 #ifdef TRACY_ENABLE
   tracy::SetThreadName("Pipeline compilation thread");
@@ -1063,6 +1190,9 @@ static void pipeline_worker() {
       if (background) {
         ++g_activeBackgroundPipelineWorkers;
       }
+    }
+    if (background) {
+      check_phone_prewarm();
     }
     compile_pending_pipeline(std::move(pending));
     if (background) {
@@ -1197,6 +1327,10 @@ static void load_pipeline_cache() {
   if (queued > 0) {
     g_prewarmCount = queued;
     g_prewarmStart = std::chrono::steady_clock::now();
+    if (phone_prewarm()) {
+      g_prewarmStartMemory = read_prewarm_memory();
+      g_prewarmBuilt = 0;
+    }
     g_prewarmPending.store(true, std::memory_order_release);
     g_prewarmActive.store(true, std::memory_order_release);
   }

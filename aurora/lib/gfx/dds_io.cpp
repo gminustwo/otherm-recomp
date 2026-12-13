@@ -85,6 +85,9 @@ std::optional<ByteBuffer> read_binary_file(const std::filesystem::path& path) no
   }
 
   ByteBuffer bytes{size};
+  if (bytes.empty()) {
+    return std::nullopt;
+  }
   file.seekg(0, std::ios::beg);
   file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
   if (!file) {
@@ -204,6 +207,9 @@ std::optional<ConvertedTexture> parse_dds_bytes(ArrayRef<uint8_t> bytes) noexcep
   }
 
   ByteBuffer data{expectedSize};
+  if (data.empty()) {
+    return std::nullopt;
+  }
   std::memcpy(data.data(), bytes.data() + parsedLayout->dataOffset, expectedSize);
   return ConvertedTexture{
       .format = parsedLayout->format,
@@ -243,6 +249,9 @@ ByteBuffer encode_rgba8_dds(uint32_t width, uint32_t height, ArrayRef<uint8_t> p
   header.caps = 0x00001000;
 
   ByteBuffer bytes{sizeof(uint32_t) + sizeof(DDSHeader) + pixels.size()};
+  if (bytes.empty()) {
+    return bytes;
+  }
   std::memcpy(bytes.data(), &kDDSMagic, sizeof(kDDSMagic));
   std::memcpy(bytes.data() + sizeof(uint32_t), &header, sizeof(header));
   std::memcpy(bytes.data() + sizeof(uint32_t) + sizeof(DDSHeader), pixels.data(), pixels.size());
@@ -251,6 +260,7 @@ ByteBuffer encode_rgba8_dds(uint32_t width, uint32_t height, ArrayRef<uint8_t> p
 
 bool write_rgba8_dds(const std::filesystem::path& path, uint32_t width, uint32_t height,
                      ArrayRef<uint8_t> pixels) noexcept {
-  return write_binary_file(path, encode_rgba8_dds(width, height, pixels));
+  const auto bytes = encode_rgba8_dds(width, height, pixels);
+  return !bytes.empty() && write_binary_file(path, bytes);
 }
 } // namespace aurora::gfx::dds

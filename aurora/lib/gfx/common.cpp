@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <thread>
 
 #include <absl/container/flat_hash_map.h>
 #include <magic_enum.hpp>
@@ -1140,6 +1141,34 @@ void shutdown() {
   g_frameIndex = UINT32_MAX;
   currentStagingBuffer = 0;
 }
+
+} // namespace aurora::gfx
+
+namespace aurora {
+uint8_t* allocate_bytes(size_t size, bool zeroed) noexcept {
+  if (size == 0) return nullptr;
+  // Tests: AURORA_TEST_ALLOC_FAIL=<n> refuses every n-th request of 1 MiB and more.
+  static const unsigned testEvery = [] { const char* v = std::getenv("AURORA_TEST_ALLOC_FAIL"); return v ? static_cast<unsigned>(std::atoi(v)) : 0u; }();
+  static std::atomic<unsigned> testCount{0};
+  const bool refuse = testEvery != 0 && size >= 1024 * 1024 && ++testCount % testEvery == 0;
+  for (int attempt = 0; attempt < 5; ++attempt) {
+    if (auto* data = refuse ? nullptr : static_cast<uint8_t*>(zeroed ? std::calloc(1, size) : std::malloc(size))) return data;
+    if (refuse) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  static std::atomic<unsigned> failures{0};
+  if (const unsigned n = ++failures; n <= 16 || n % 256 == 0)
+    gfx::Log.warn("Out of memory: the system has no {} KiB to give ({} time(s) so far)", size / 1024, n);
+  return nullptr;
+}
+
+void stop_out_of_memory(size_t size) noexcept {
+  gfx::Log.fatal("Out of memory: the system has no {} KiB to give. Closing other programs frees some.", size / 1024);
+  std::abort();
+}
+} // namespace aurora
+
+namespace aurora::gfx {
 
 void map_staging_buffer() {
   const auto generation = s_mappingState.request();

@@ -445,6 +445,40 @@ static StaticPaletteTextureSourceEntry make_static_palette_texture_source_entry(
   };
 }
 
+// Textures whose bytes the game has since written over: a movie's frames, each decoded into the same buffer. Each
+// frame's flush of that buffer raises the object's data version, so every frame had a key of its own and nothing asked
+// for the old ones again, yet the caches below held them: 2 GB and more of graphics memory after a minute of a movie
+// (#53), until other textures happened to take their places.
+std::vector<gfx::TextureHandle> s_supersededTextures;
+size_t s_supersededBytes = 0;
+
+void supersede_texture(const gfx::TextureHandle& handle) {
+  // (a texture pack's file may stand in for several of the game's textures)
+  if (!handle || handle->isReplacement) return;
+  s_supersededTextures.push_back(handle);
+  s_supersededBytes += static_cast<size_t>(handle->size.width) * handle->size.height * 4;
+}
+
+// The data version last cached for a source, by its key with the version left at 0.
+absl::flat_hash_map<StaticTextureKey, u32> s_latestSourceVersions;
+
+// A source is cached under a new data version: the entry under the one before it goes if its bytes are no longer there.
+// With the same bytes it stays: two texture objects of one picture may take turns.
+void supersede_previous_version(const StaticTextureKey& key, u64 digest) {
+  if (s_latestSourceVersions.size() >= 8192) s_latestSourceVersions.clear();
+  StaticTextureKey previous = key;
+  previous.texDataVersion = 0;
+  const auto [latest, inserted] = s_latestSourceVersions.try_emplace(previous, key.texDataVersion);
+  if (inserted || latest->second == key.texDataVersion) return;
+  previous.texDataVersion = latest->second;
+  latest->second = key.texDataVersion;
+  if (const auto it = s_staticTextureSourceCache.find(previous);
+      it != s_staticTextureSourceCache.end() && it->second.digest != digest) {
+    supersede_texture(it->second.handle);
+    s_staticTextureSourceCache.erase(it);
+  }
+}
+
 DynamicPaletteKey make_dynamic_palette_key(const GXTexObj_& obj, const GXState::CopyTextureRef& source) {
   return {
       .sourceIdentity = source.handle.get(),
@@ -631,6 +665,7 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
     }
     if (auto it = s_staticTextureSourceCache.find(sourceKey); it != s_staticTextureSourceCache.end()) {
       if (!validate_static_texture_source_entry(sourceKey, it->second)) {
+        supersede_texture(it->second.handle);
         s_staticTextureSourceCache.erase(it);
         clear_static_source_front_cache();
       } else {
@@ -663,14 +698,16 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
     handle = gfx::new_static_texture_2d(obj.width(), obj.height(), obj.mip_count(), obj.format(),
                                         {static_cast<const uint8_t*>(obj.data), dataSize}, false, nameStr);
   }
-  if (canCacheUpload) {
+  if (canCacheUpload && !handle->incomplete) {
     store_cached_texture(obj, handle);
     if (canUseSourceCache) {
       if (s_staticTextureSourceCache.size() >= 512) {
         absl::erase_if(s_staticTextureSourceCache, [](const auto& item) { return item.second.handle.use_count() <= 1; });
         clear_static_source_front_cache();
       }
-      s_staticTextureSourceCache[sourceKey] = make_static_texture_source_entry(sourceKey, handle);
+      auto entry = make_static_texture_source_entry(sourceKey, handle);
+      supersede_previous_version(sourceKey, entry.digest);
+      s_staticTextureSourceCache[sourceKey] = std::move(entry);
       store_static_source_front_cache(sourceKey, sourceHash, handle);
       if (obj.texObjId != 0) {
         record_tex_obj_source_key(obj.texObjId, sourceKey);
@@ -703,6 +740,7 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
     if (auto it = s_staticPaletteTextureSourceCache.find(sourceKey);
         it != s_staticPaletteTextureSourceCache.end()) {
       if (!validate_static_palette_texture_source_entry(sourceKey, it->second)) {
+        supersede_texture(it->second.handle);
         s_staticPaletteTextureSourceCache.erase(it);
       } else {
         const auto& handle = it->second.handle;
@@ -736,7 +774,7 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
                                    {converted.data.data(), converted.data.size()}, false, "GX Static Palette Texture");
     handle->hasArbitraryMips = converted.hasArbitraryMips;
   }
-  if (!obj.no_cache() && !tlut.no_cache()) {
+  if (!obj.no_cache() && !tlut.no_cache() && !handle->incomplete) {
     store_cached_texture(obj, handle, tlut.tlutObjId, tlut.tlutDataVersion);
     if (canUseSourceCache) {
       if (s_staticPaletteTextureSourceCache.size() >= 256) {
@@ -1103,7 +1141,41 @@ constexpr size_t kTextureObjectCacheSoftLimit = 1024;
 constexpr size_t kTlutObjectCacheSoftLimit = 512;
 constexpr size_t kTexObjSourceKeySoftLimit = 2048;
 
+// Lets go of the superseded textures everywhere they are remembered. The sweep goes through whole tables, so it waits
+// until there is something to gain: about seven movie frames.
+constexpr size_t kSupersededBytesPerSweep = 8 * 1024 * 1024;
+constexpr size_t kSupersededTexturesPerSweep = 256;
+
+static void drop_superseded_textures() noexcept {
+  if (s_supersededBytes < kSupersededBytesPerSweep && s_supersededTextures.size() < kSupersededTexturesPerSweep) return;
+  for (const auto& handle : s_supersededTextures) handle->superseded = true;
+  for (auto& entry : s_textureResolveIdentityCache) {
+    if (entry.binding.ref && entry.binding.ref->superseded) {
+      entry.valid = false;
+      entry.binding.reset();
+    }
+  }
+  for (auto& entry : s_staticSourceFrontCache) {
+    if (entry.handle && entry.handle->superseded) {
+      entry.valid = false;
+      entry.handle.reset();
+    }
+  }
+  std::vector<std::pair<u32, u32>> objects;
+  for (const auto& [texObjId, entry] : s_textureObjectCaches)
+    if (entry.handle && entry.handle->superseded) objects.emplace_back(texObjId, entry.tlutObjId);
+  for (const auto& [texObjId, tlutObjId] : objects) {
+    clear_texture_dependency(texObjId, tlutObjId);
+    s_textureObjectCaches.erase(texObjId);
+  }
+  // What still holds one now has it bound: it goes with the next bind.
+  for (const auto& handle : s_supersededTextures) handle->superseded = false;
+  s_supersededTextures.clear();
+  s_supersededBytes = 0;
+}
+
 static void prune_idle_texture_caches() noexcept {
+  drop_superseded_textures();
   const u64 revision = s_staticTextureCacheValidationRevision;
   // An idle entry stays idle, so there is nothing to gain from sweeping on every bump (six a frame).
   if (revision % (kTextureCacheIdleRevisions / 2) != 0) {

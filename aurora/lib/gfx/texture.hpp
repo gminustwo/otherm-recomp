@@ -46,6 +46,8 @@ struct TextureRef {
   u32 gxFormat;
   bool hasArbitraryMips = false;
   bool isReplacement = false;
+  bool incomplete = false;   // No memory to convert it: empty, and not to be kept
+  bool superseded = false;   // Only while gx.cpp looks for who still holds it (drop_superseded_textures)
   uint8_t othermMarker = 0;  // From button_icons/<style>/marker<N> (where it's drawn is reported)
 
   TextureRef(wgpu::Texture texture, wgpu::TextureView sampleTextureView, wgpu::TextureView attachmentTextureView,

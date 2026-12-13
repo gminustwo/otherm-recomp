@@ -36,6 +36,7 @@ size_t calc_offset_rgba8(uint32_t x, uint32_t y, uint32_t width) {
  */
 ByteBuffer downscale(const uint8_t* src, uint32_t srcWidth, uint32_t srcHeight, uint32_t dstWidth, uint32_t dstHeight) {
   ByteBuffer dst{calc_size_rgba8(dstWidth, dstHeight)};
+  if (dst.empty()) return dst;
   auto* dstPixels = dst.data();
   for (uint32_t y = 0; y < dstHeight; ++y) {
     const uint32_t srcY0 = std::min(y * 2, srcHeight - 1);
@@ -116,6 +117,7 @@ bool arb_mip_check(uint32_t width, uint32_t height, uint32_t mips, ArrayRef<uint
     const uint8_t* src = mip == 0 ? levels[mip].data : downscaled.data();
     downscaled = downscale(src, levels[mip].width, levels[mip].height, levels[mip + 1].width,
                            levels[mip + 1].height);
+    if (downscaled.empty()) return false;
     totalDiff += avg_diff(levels[mip + 1].data, downscaled.data(), levels[mip + 1].width,
                           levels[mip + 1].height);
   }
@@ -232,6 +234,7 @@ template <TextureDecoder T>
 static ByteBuffer DecodeTiled(uint32_t width, uint32_t height, uint32_t mips, ArrayRef<uint8_t> data) {
   const size_t texelCount = ComputeMippedTexelCount(width, height, mips);
   ByteBuffer buf{texelCount * sizeof(typename T::Target)};
+  if (buf.empty()) return buf;
 
   uint32_t w = width;
   uint32_t h = height;
@@ -272,6 +275,7 @@ static ByteBuffer DecodeTiled(uint32_t width, uint32_t height, uint32_t mips, Ar
 template <TextureDecoder T>
 static ByteBuffer DecodeLinear(uint32_t width, ArrayRef<uint8_t> data) {
   ByteBuffer buf{width * sizeof(typename T::Target)};
+  if (buf.empty()) return buf;
   auto* target = reinterpret_cast<typename T::Target*>(buf.data());
   const auto* in = reinterpret_cast<const typename T::Source*>(data.data());
   for (uint32_t x = 0; x < width; ++x) {
@@ -427,6 +431,7 @@ struct TextureDecoderRGB5A3 {
 static ByteBuffer BuildRGBA8FromGCN(uint32_t width, uint32_t height, uint32_t mips, ArrayRef<uint8_t> data) {
   const size_t texelCount = ComputeMippedTexelCount(width, height, mips);
   ByteBuffer buf{sizeof(RGBA8) * texelCount};
+  if (buf.empty()) return buf;
 
   uint32_t w = width;
   uint32_t h = height;
@@ -474,6 +479,7 @@ static ByteBuffer BuildRGBA8FromGCN(uint32_t width, uint32_t height, uint32_t mi
 static ByteBuffer BuildRGBA8FromCMPR(uint32_t width, uint32_t height, uint32_t mips, ArrayRef<uint8_t> data) {
   const size_t texelCount = ComputeMippedTexelCount(width, height, mips);
   ByteBuffer buf{sizeof(RGBA8) * texelCount};
+  if (buf.empty()) return buf;
 
   uint32_t h = height;
   uint32_t w = width;
@@ -620,6 +626,7 @@ ConvertedTexture convert_texture(u32 format, uint32_t width, uint32_t height, ui
     break;
   }
   const auto wgpuFormat = to_wgpu(format);
+  if (converted.empty()) return {.format = wgpuFormat, .width = width, .height = height, .mips = mips, .outOfMemory = true};
   bool hasArbitraryMips = false;
   if (wgpuFormat == wgpu::TextureFormat::RGBA8Unorm && mips > 1) {
     hasArbitraryMips = arb_mip_check(width, height, mips, converted);
@@ -655,12 +662,14 @@ ConvertedTexture convert_tlut(u32 format, uint32_t width, ArrayRef<uint8_t> data
     converted = DecodeLinear<TextureDecoderRGB5A3>(width, data);
     break;
   }
+  const bool outOfMemory = converted.empty() && width != 0;
   return {
       .format = wgpu::TextureFormat::RGBA8Unorm,
       .width = width,
       .height = 1,
       .mips = 1,
       .data = std::move(converted),
+      .outOfMemory = outOfMemory,
   };
 }
 
