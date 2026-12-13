@@ -71,6 +71,8 @@ struct DrawEncodeState {
   WGPUBindGroup boundTextureBindGroup = nullptr;
   // The pass-wide index buffer binding is established lazily by the first indexed draw; every draw then addresses it with firstIndex instead of a per-draw SetIndexBuffer.
   bool indexBufferBound = false;
+  // The destination alpha last set as the blend constant (UINT32_MAX: none of ours).
+  uint32_t blendAlpha = UINT32_MAX;
 };
 
 void render(const DrawData& data, const wgpu::RenderPassEncoder& pass, DrawEncodeState& state,

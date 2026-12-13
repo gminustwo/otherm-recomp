@@ -299,6 +299,7 @@ struct KnownNativeCpuCall {
 template <uint32_t Target>
 struct KnownTypedNativeCpuCall {
     static constexpr bool kAvailable = false;
+    static constexpr bool kGuardsSavedGprs = true;
 };
 
 #include "native_cpu_calls.inc"
@@ -569,7 +570,7 @@ inline void InvokeDirectCpu(CpuContext* ctx) {
     }
 
     if constexpr (KnownTypedNativeCpuCall<Target>::kAvailable) {
-        PpcNonvolatileGprGuard gprGuard(cpu);
+        PpcNonvolatileGprGuard gprGuard(cpu, KnownTypedNativeCpuCall<Target>::kGuardsSavedGprs);
         if (TryGetCpuContext() != cpu) {
             CpuContextScope scope(cpu);
             KnownTypedNativeCpuCall<Target>::Invoke(cpu);

@@ -1783,6 +1783,7 @@ static void render_pass_impl(const wgpu::RenderPassEncoder& pass, const std::vec
       } break;
       case ShaderType::Clear:
         clear::render(draw.clear, pass, renderPasses[idx].targetSize, encodeState.currentPipeline);
+        encodeState.blendAlpha = UINT32_MAX;  // the clear's color is the blend constant now
         // The clear set a full-target viewport and its own scissor. The producer still counts the GX ones as
         // current (set_viewport / set_scissor send only changes), so put them back for the draws after it.
         applyViewport();

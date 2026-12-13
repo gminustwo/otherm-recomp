@@ -49,24 +49,33 @@ inline void UpdateCurrentContextInterruptFlag(bool enabled)
 }
 } // namespace
 
+// Guest threads are fibers of one host thread, so nobody else writes the flag in between: no locked exchange, which
+// the game would pay for around every list and queue it touches.
+static bool SwapInterruptsEnabled(bool enabled) noexcept
+{
+    const bool previous = g_interrupts_enabled.load(std::memory_order_relaxed);
+    g_interrupts_enabled.store(enabled, std::memory_order_release);
+    return previous;
+}
+
 // Minimal, host-side replacements for early OS interrupt/exception helpers.
 extern "C" int32_t OS__DisableInterrupts_8010f160()
 {
-    const bool previous = g_interrupts_enabled.exchange(false);
+    const bool previous = SwapInterruptsEnabled(false);
     UpdateCurrentContextInterruptFlag(false);
     return previous ? 1 : 0;
 }
 
 extern "C" int32_t OS__RestoreInterrupts_8010f1a0(int32_t level)
 {
-    const bool prev = g_interrupts_enabled.exchange(level != 0);
+    const bool prev = SwapInterruptsEnabled(level != 0);
     UpdateCurrentContextInterruptFlag(level != 0);
     return prev ? 1 : 0;
 }
 
 extern "C" int32_t OS__EnableInterrupts_8010f180()
 {
-    const bool prev = g_interrupts_enabled.exchange(true);
+    const bool prev = SwapInterruptsEnabled(true);
     UpdateCurrentContextInterruptFlag(true);
     return prev ? 1 : 0;
 }

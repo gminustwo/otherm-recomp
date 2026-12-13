@@ -146,7 +146,7 @@ PPC_NATIVE_OVERRIDE_VOID(800f0ba0, GX__SetDispCopyGamma_800f0ba0, (uint32_t g), 
 std::atomic<uint64_t> g_copyDispWorkerWaitNanos{0};
 
 extern "C" void GX__CopyDisp_800f0bc0(uint32_t da, uint32_t c) {
-    g_gxBringupCounters[1].fetch_add(1, std::memory_order_relaxed);
+    CountGxBringup(1);
     if (OthermDumpActive()) RT_LOGF(RT_TAG_GX, "[dldump] %u copydisp dest %08X clear %u\n", OthermDumpNextSeq(), da, c);
     EnsureAuroraFrameActive();
     // GX copies are FIFO-ordered on hardware. Drain submitted draws before
@@ -175,7 +175,7 @@ PPC_NATIVE_OVERRIDE_VOID(800f0bc0, GX__CopyDisp_800f0bc0, (uint32_t da, uint32_t
 
 
 extern "C" void GX__CopyTex_800f0d00(uint32_t da, uint32_t c) {
-    g_gxBringupCounters[2].fetch_add(1, std::memory_order_relaxed);
+    CountGxBringup(2);
     EnsureAuroraFrameActive();
     // Match GX FIFO ordering: texture copies observe all prior draws.
     GXDrawDone();

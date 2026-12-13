@@ -355,7 +355,7 @@ static void BindUnloadableTexturePlaceholder(uint32_t tid) {
 }
 
 extern "C" void GX__LoadTexObj_800f1f90(uint32_t oa, uint32_t tid) {
-    g_gxBringupCounters[4].fetch_add(1, std::memory_order_relaxed);
+    CountGxBringup(4);
     if (OthermDumpActive()) {
         uint32_t img0 = 0, img3 = 0;
         Memory::TryRead32(oa + 8, img0);

@@ -571,6 +571,12 @@ static bool handle_aurora(const u8* data, u32& pos, u32 size, bool bigEndian);
 // Time spent decoding GX commands (and waiting for the renderer lock first), and draws
 // decoded, for the runtime's OTHERM_LOG_FPS breakdown.
 std::atomic<uint64_t> g_statLockNanos{0}, g_statDraws{0};
+// Only the game thread counts draws: a plain increment, not a locked one (other threads may still read it). A locked
+// one waits until the vertices just written to the write-combined staging memory have left the CPU: it took 10% of the
+// game thread on a Steam Deck, and half the time spent on GX on a fast PC.
+static inline void count_draw() noexcept {
+  g_statDraws.store(g_statDraws.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+}
 std::atomic<uint64_t> g_statProcessTotalNanos{0};  // never reset: slow-frame breakdowns and AuroraTakeGxStats take deltas
 thread_local int t_statDepth = 0;  // only the outermost of nested process()/raw draws counts
 // Timed on Windows always (the slow-frame log splits a frame into GX and the rest), elsewhere only
@@ -3093,11 +3099,17 @@ static bool admit_draw(GXPrimitive prim, GXVtxFmt fmt, u16 count, uint32_t verte
   return gfx::staging_has_space(demand);
 }
 
+// Whether any of the per-draw diagnostics below is asked for (a test run): looked at once a draw, not once for each.
+static inline bool draw_diagnostics_on() {
+  static const bool hilight = std::getenv("OTHERM_DEBUG_HILIGHT") != nullptr;
+  return g_othermDrawDump != 0 || g_othermBBoxArmed || hilight;
+}
+
 bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, uint16_t vtxCount,
                      uint32_t vertexBytes) {
   ZoneScoped;
   ProcessTimer timer;
-  g_statDraws.fetch_add(1, std::memory_order_relaxed);
+  count_draw();
   if (vertices == nullptr || vtxCount == 0 || vertexBytes == 0) {
     return false;
   }
@@ -3129,12 +3141,14 @@ bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, ui
   }
 
   ++g_othermAudit[0];
-  otherm_debug_hilight();
-  otherm_dump_draw("raw", static_cast<u8>(prim | fmt), fmt, vtxCount, vtxSize, vertices, false);
-  otherm_bbox_accumulate(fmt, vertices, vtxCount, vtxSize, true);
+  if (draw_diagnostics_on()) UNLIKELY {
+    otherm_debug_hilight();
+    otherm_dump_draw("raw", static_cast<u8>(prim | fmt), fmt, vtxCount, vtxSize, vertices, false);
+    otherm_bbox_accumulate(fmt, vertices, vtxCount, vtxSize, true);
+  }
   if (!has_complete_primitive(prim, vtxCount)) return true;
-  if (!g_gxState.zFreeze) update_zfreeze_reference(prim, fmt, vertices, vtxCount, vtxSize, true);
-  else note_coplanar_draw();
+  if (g_gxState.zFreeze) UNLIKELY { note_coplanar_draw(); }
+  else if (g_coplanarSeen) UNLIKELY { update_zfreeze_reference(prim, fmt, vertices, vtxCount, vtxSize, true); }
 
   // This entry point bypasses process(), so it owns the renderer lock itself.
   std::unique_lock gpuLock(aurora::renderer_gpu_mutex());
@@ -3159,7 +3173,7 @@ bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, ui
 
 static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndian) {
   ZoneScoped;
-  g_statDraws.fetch_add(1, std::memory_order_relaxed);
+  count_draw();
   GXVtxFmt fmt = static_cast<GXVtxFmt>(cmd & CP_VAT_MASK);
   GXPrimitive prim = primitive_from_draw_cmd(cmd);
 
@@ -3184,15 +3198,17 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
 
 
   ++g_othermAudit[0];
-  otherm_debug_hilight();
-  otherm_dump_draw("fifo", cmd, fmt, vtxCount, vtxSize, data + pos, bigEndian);
-  otherm_bbox_accumulate(fmt, data + pos, vtxCount, vtxSize, bigEndian);
+  if (draw_diagnostics_on()) UNLIKELY {
+    otherm_debug_hilight();
+    otherm_dump_draw("fifo", cmd, fmt, vtxCount, vtxSize, data + pos, bigEndian);
+    otherm_bbox_accumulate(fmt, data + pos, vtxCount, vtxSize, bigEndian);
+  }
   if (!has_complete_primitive(prim, vtxCount)) {
     pos += totalVtxBytes;
     return true;
   }
-  if (!g_gxState.zFreeze) update_zfreeze_reference(prim, fmt, data + pos, vtxCount, vtxSize, bigEndian);
-  else note_coplanar_draw();
+  if (g_gxState.zFreeze) UNLIKELY { note_coplanar_draw(); }
+  else if (g_coplanarSeen) UNLIKELY { update_zfreeze_reference(prim, fmt, data + pos, vtxCount, vtxSize, bigEndian); }
   // With the view widened past 16:9, a quad covering the game's whole 16:9 view (backdrop color,
   // sky, fade curtains) is drawn unwidened so it covers the whole screen instead of leaving the
   // margins black; the camera widening still applies to everything else.

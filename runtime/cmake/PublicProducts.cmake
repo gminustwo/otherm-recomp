@@ -354,6 +354,10 @@ endif()
 
 set(OTHERM_ALL_BUILD_TARGETS
     otherm_runtime_common otherm_base_shared OtherMRecompiled)
+if(OTHERM_BASELINE_ARCH_FLAG STREQUAL "-march=x86-64-v3")
+    # The renderer too: it handles every draw the game makes.
+    list(APPEND OTHERM_ALL_BUILD_TARGETS ${AURORA_TARGETS})
+endif()
 foreach(target IN LISTS OTHERM_ALL_BUILD_TARGETS)
     if(TARGET ${target} AND OTHERM_BASELINE_ARCH_FLAG)
         target_compile_options(${target} PRIVATE ${OTHERM_BASELINE_ARCH_FLAG})
