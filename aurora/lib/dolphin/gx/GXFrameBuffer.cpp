@@ -48,6 +48,31 @@ CopyClearState get_copy_clear_state(GXBool clear) {
   return state;
 }
 
+// A copy that clears: the SDK's GXCopyTex and GXCopyDisp first write back the depth mode and the blend mode the game
+// last set through GXSetZMode / GXSetBlendMode / GXSetColorUpdate / GXSetAlphaUpdate (depth test always, no blending),
+// and write both again after the copy. What the copy clears follows those, not what a display list left in the
+// registers. Without this, a copy made right after translucent materials (they switch depth writes off in their display
+// lists) cleared the color and left the depth: the person mirrored in Samus's visor, drawn into the top left quarter
+// first, then cut a black shape out of the helmet (#42), and a whole room did the same to a quarter of the view (#15).
+class CopyClearModes {
+public:
+  explicit CopyClearModes(GXBool clear) : m_clear(clear) {
+    if (!m_clear) return;
+    GX_WRITE_RAS_REG(__gx->zmode | 0xFu);
+    GX_WRITE_RAS_REG(__gx->cmode0 & ~3u);
+  }
+  ~CopyClearModes() {
+    if (!m_clear) return;
+    GX_WRITE_RAS_REG(__gx->zmode);
+    GX_WRITE_RAS_REG(__gx->cmode0);
+  }
+  CopyClearModes(const CopyClearModes&) = delete;
+  CopyClearModes& operator=(const CopyClearModes&) = delete;
+
+private:
+  bool m_clear;
+};
+
 struct CopySourceRect {
   aurora::gfx::ClipRect clearRect;
   aurora::Vec4<float> sampleRect;
@@ -481,6 +506,7 @@ void GXSetDispCopyGamma(GXGamma gamma) {
 void GXCopyDisp(void* dest, GXBool clear) {
   g_othermBBoxArmed = 0;  // a box cleared but never read this frame stops costing CPU projection
   (void)dest;
+  const CopyClearModes clearModes{clear};
   // Finish queued commands before this copy reads live EFB state.
   if (aurora::gx::fifo::get_buffer_size() != 0) {
     aurora::gx::fifo::drain();
@@ -524,11 +550,15 @@ void aurora_set_next_copy_style(AuroraCopyStyle style) { g_nextCopyStyle = style
 void GXCopyTex(void* dest, GXBool clear) {
   g_statCopies.fetch_add(1, std::memory_order_relaxed);
   const AuroraCopyStyle style = std::exchange(g_nextCopyStyle, AURORA_COPY_AS_USUAL);
+  const CopyClearModes clearModes{clear};
   if (g_othermDrawDump) {  // Diagnostic: copies in draw order during the dump frame
     if (aurora::gx::fifo::get_buffer_size() != 0) aurora::gx::fifo::drain();
-    std::fprintf(stderr, "[aurora] [2] [aurora::gx::fifo] [gxdraw] COPYTEX src %d,%d %dx%d dst %ux%u clear %d\n",
+    std::fprintf(stderr, "[aurora] [2] [aurora::gx::fifo] [gxdraw] COPYTEX src %d,%d %dx%d dst %ux%u clear %d "
+                 "(writes: color %d alpha %d depth %d; pixel format %d; clear color %.2f,%.2f,%.2f,%.2f depth %06X)\n",
                  g_gxState.texCopySrc.x, g_gxState.texCopySrc.y, g_gxState.texCopySrc.width, g_gxState.texCopySrc.height,
-                 g_gxState.texCopyDstWidth, g_gxState.texCopyDstHeight, (int)clear);
+                 g_gxState.texCopyDstWidth, g_gxState.texCopyDstHeight, (int)clear, g_gxState.colorUpdate,
+                 g_gxState.alphaUpdate, g_gxState.depthUpdate, (int)g_gxState.pixelFmt, g_gxState.clearColor.x(),
+                 g_gxState.clearColor.y(), g_gxState.clearColor.z(), g_gxState.clearColor.w(), g_gxState.clearDepth);
   }
   // Texture copies must see all earlier draws and state changes.
   if (aurora::gx::fifo::get_buffer_size() != 0) {
