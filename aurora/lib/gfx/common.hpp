@@ -94,11 +94,19 @@ private:
   XXH3_state_t state;
 };
 
+// malloc / calloc for the buffers below. When the system has no memory to give it waits a moment and asks again (a page
+// file may be growing), then says so in the log and returns nullptr.
+uint8_t* allocate_bytes(size_t size, bool zeroed) noexcept;
+// For what can't go on without it: stops with a message that names the cause.
+[[noreturn]] void stop_out_of_memory(size_t size) noexcept;
+
 class ByteBuffer {
 public:
   ByteBuffer() noexcept = default;
-  explicit ByteBuffer(size_t size) noexcept
-  : m_data(static_cast<uint8_t*>(calloc(1, size))), m_length(size), m_capacity(size) {}
+  // Empty when there is no memory for it: the caller looks (a texture is left out for a frame).
+  explicit ByteBuffer(size_t size) noexcept : m_data(allocate_bytes(size, true)) {
+    if (m_data != nullptr) m_length = m_capacity = size;
+  }
   explicit ByteBuffer(uint8_t* data, size_t size) noexcept : m_data(data), m_capacity(size), m_owned(false) {}
   ~ByteBuffer() noexcept {
     if (m_data != nullptr && m_owned) {
@@ -176,6 +184,7 @@ public:
 
   ByteBuffer clone() const {
     ByteBuffer clone{m_length};
+    if (clone.m_length != m_length) stop_out_of_memory(m_length);
     std::memcpy(clone.data(), m_data, m_length);
     return clone;
   }
@@ -195,11 +204,8 @@ private:
     }
     const size_t zeroBegin = m_length;
     if (m_data == nullptr) {
-      if (zeroed) {
-        m_data = static_cast<uint8_t*>(calloc(1, size));
-      } else {
-        m_data = static_cast<uint8_t*>(malloc(size));
-      }
+      m_data = allocate_bytes(size, zeroed);
+      if (m_data == nullptr) stop_out_of_memory(size);
       m_owned = true;
       m_capacity = size;
       // calloc already cleared the whole allocation.
@@ -214,7 +220,9 @@ private:
       if (capacity < m_capacity * 2) {
         capacity = m_capacity * 2;
       }
-      m_data = static_cast<uint8_t*>(realloc(m_data, capacity));
+      auto* grown = static_cast<uint8_t*>(realloc(m_data, capacity));
+      if (grown == nullptr) stop_out_of_memory(capacity);
+      m_data = grown;
       m_capacity = capacity;
     }
     if (zeroed && size > zeroBegin) {

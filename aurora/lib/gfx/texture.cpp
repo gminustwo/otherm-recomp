@@ -94,6 +94,10 @@ TextureHandle new_static_texture_2d(uint32_t width, uint32_t height, uint32_t mi
     } else {
       converted = convert_texture(ref.gxFormat, ref.size.width, ref.size.height, ref.mipCount, data);
     }
+    if (converted.outOfMemory) {
+      ref.incomplete = true;  // stays empty; the next use tries again
+      return handle;
+    }
     if (!converted.data.empty()) {
       data = converted.data;
       ref.hasArbitraryMips = converted.hasArbitraryMips;
