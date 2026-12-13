@@ -1215,7 +1215,7 @@ static void DumpDisplayListCall(uint32_t listAddr, uint32_t nbytes) {
 }
 
 extern "C" void GX__CallDisplayList_800f3b90(uint32_t listAddr, uint32_t nbytes) {
-    g_gxBringupCounters[3].fetch_add(1, std::memory_order_relaxed);
+    CountGxBringup(3);
     if (nbytes == 0 || listAddr == 0) return;
     DumpDisplayListCall(listAddr, nbytes);
     OthermRestoreMaskedDraw();

@@ -122,6 +122,7 @@ struct RuntimeUserConfig {
     std::optional<bool> saveAnywhere;         // [game] save_anywhere: Options > Game has "Save game"
     std::optional<bool> checkUpdates;         // [game] check_updates: look for a new release at start
     std::optional<bool> showLauncher;         // [game] show_launcher: the start screen before the game boots
+    std::optional<bool> fullCpuSpeed;         // [game] full_cpu_speed: SteamOS's CPU policy "performance" while the game runs
     std::optional<bool> skipStartupScreens;   // [game] skip_startup_screens (hle/otherm_startup.cpp)
     std::optional<bool> infiniteEnergy;       // [cheats] infinite_energy (otherm_cheats.h)
     std::optional<bool> infiniteMissiles;     // [cheats] infinite_missiles
@@ -532,6 +533,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.saveAnywhere = FindConfigValue<bool>(document, "game", "save_anywhere");
     config.checkUpdates = FindConfigValue<bool>(document, "game", "check_updates");
     config.showLauncher = FindConfigValue<bool>(document, "game", "show_launcher");
+    config.fullCpuSpeed = FindConfigValue<bool>(document, "game", "full_cpu_speed");
     config.skipStartupScreens = FindConfigValue<bool>(document, "game", "skip_startup_screens");
     config.infiniteEnergy = FindConfigValue<bool>(document, "cheats", "infinite_energy");
     config.infiniteMissiles = FindConfigValue<bool>(document, "cheats", "infinite_missiles");
@@ -1459,6 +1461,16 @@ inline std::string DisplayMode(std::string fallback = "borderless") {
 
 inline bool NetworkEnabled(bool fallback = true) {
     return Get().networkEnabled.value_or(fallback);
+}
+
+// SteamOS only (cpu_speed.h).
+inline bool FullCpuSpeed(bool fallback = false) {
+    return Get().fullCpuSpeed.value_or(fallback);
+}
+
+inline bool SetFullCpuSpeed(bool value) {
+    Mutable().fullCpuSpeed = value;
+    return WriteSetting("game", "full_cpu_speed", value ? "true" : "false");
 }
 
 // Discord Rich Presence (discord_presence.h). The key is the one the old presence used, so a player who turned that

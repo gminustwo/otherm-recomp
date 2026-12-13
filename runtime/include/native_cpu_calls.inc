@@ -40,18 +40,23 @@ extern "C" void GX__SetBlendMode_800f3890(uint32_t t, uint32_t s, uint32_t d, ui
 extern "C" void GX__LoadPosMtxImm_800f3eb0(uint32_t ma, uint32_t id);
 extern "C" void GX__SetCurrentMtx_800F3FD0(uint32_t id);
 
-#define OTHERM_KNOWN_TYPED_NATIVE(addr, fn, ...) \
+// They take values, not the context, and what they run of the game's (interrupt callbacks) gets a context of its own
+// (GuestInterruptCallbackContext): the caller's saved registers need no copy around the call. Not so GXDrawDone, which
+// waits and may let other guest threads run.
+#define OTHERM_KNOWN_TYPED_NATIVE_WITH(addr, guards, ...) \
 template <> struct KnownTypedNativeCpuCall<addr> { \
     static constexpr bool kAvailable = true; \
-    static void Invoke(CpuContext* cpu) { (void)cpu; fn(__VA_ARGS__); } \
+    static constexpr bool kGuardsSavedGprs = guards; \
+    static void Invoke(CpuContext* cpu) { (void)cpu; __VA_ARGS__; } \
 }
+#define OTHERM_KNOWN_TYPED_NATIVE(addr, fn, ...) OTHERM_KNOWN_TYPED_NATIVE_WITH(addr, false, fn(__VA_ARGS__))
 
 OTHERM_KNOWN_TYPED_NATIVE(0x800EE840u, GX__SetVtxDesc_800ee840, cpu->gpr[3], cpu->gpr[4]);
 OTHERM_KNOWN_TYPED_NATIVE(0x800EEC90u, GX__ClearVtxDesc_800eec90);
 OTHERM_KNOWN_TYPED_NATIVE(0x800EECD0u, GX__SetVtxAttrFmt_800eecd0, cpu->gpr[3], cpu->gpr[4], cpu->gpr[5], cpu->gpr[6], cpu->gpr[7]);
 OTHERM_KNOWN_TYPED_NATIVE(0x800EF110u, GX__SetTexCoordGen2_800ef110, cpu->gpr[3], cpu->gpr[4], cpu->gpr[5], cpu->gpr[6], cpu->gpr[7], cpu->gpr[8]);
 OTHERM_KNOWN_TYPED_NATIVE(0x800EF360u, GX__SetNumTexGens_800ef360, cpu->gpr[3]);
-OTHERM_KNOWN_TYPED_NATIVE(0x800EF860u, GX__DrawDone_800ef860);
+OTHERM_KNOWN_TYPED_NATIVE_WITH(0x800EF860u, true, GX__DrawDone_800ef860());
 OTHERM_KNOWN_TYPED_NATIVE(0x800EFF30u, GX__Begin_800eff30, cpu->gpr[3], cpu->gpr[4], cpu->gpr[5]);
 OTHERM_KNOWN_TYPED_NATIVE(0x800F0160u, GX__SetLineWidth_800f0160, cpu->gpr[3], cpu->gpr[4]);
 OTHERM_KNOWN_TYPED_NATIVE(0x800F01A0u, GX__SetPointSize_800f01a0, cpu->gpr[3], cpu->gpr[4]);
@@ -80,7 +85,14 @@ OTHERM_KNOWN_TYPED_NATIVE(0x800F3890u, GX__SetBlendMode_800f3890, cpu->gpr[3], c
 OTHERM_KNOWN_TYPED_NATIVE(0x800F3EB0u, GX__LoadPosMtxImm_800f3eb0, cpu->gpr[3], cpu->gpr[4]);
 OTHERM_KNOWN_TYPED_NATIVE(0x800F3FD0u, GX__SetCurrentMtx_800F3FD0, cpu->gpr[3]);
 
+// The two the game calls most, around every list and queue it touches.
+extern "C" int32_t OS__DisableInterrupts_8010f160();
+extern "C" int32_t OS__RestoreInterrupts_8010f1a0(int32_t level);
+OTHERM_KNOWN_TYPED_NATIVE_WITH(0x8010F160u, false, cpu->gpr[3] = static_cast<uint32_t>(OS__DisableInterrupts_8010f160()));
+OTHERM_KNOWN_TYPED_NATIVE_WITH(0x8010F1A0u, false, cpu->gpr[3] = static_cast<uint32_t>(OS__RestoreInterrupts_8010f1a0(static_cast<int32_t>(cpu->gpr[3]))));
+
 #undef OTHERM_KNOWN_TYPED_NATIVE
+#undef OTHERM_KNOWN_TYPED_NATIVE_WITH
 
 #define OTHERM_KNOWN_NATIVE_CPU_CALL(addr, fn) \
 template <> struct KnownNativeCpuCall<addr> { \

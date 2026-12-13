@@ -67,6 +67,11 @@ uint32_t VI_HLE_PresentedFrames() noexcept;
 // the WPAD driver's reports would trigger on a console; the retrace fires it for every present channel instead.
 void KPAD_HLE_FireSamplingCallbacks(CpuContext* ctx);
 extern std::atomic<uint32_t> g_gxBringupCounters[7];  // 5 KPADReadEx, 6 WPADProbe
+// Each is counted by the game thread alone: no locked instruction per draw, list and texture.
+inline void CountGxBringup(int index) noexcept {
+    auto& counter = g_gxBringupCounters[index];
+    counter.store(counter.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+}
 uint32_t Audio_HLE_ReadAiRegister(uint32_t addr, size_t size) noexcept;
 void Audio_HLE_Poll(CpuContext* ctx);
 // Deferred twin of Audio_HLE_Poll for the long host waits that already service

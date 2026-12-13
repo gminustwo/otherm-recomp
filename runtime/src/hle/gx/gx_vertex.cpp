@@ -258,7 +258,7 @@ static bool OthermShouldMaskBegin() {
 }
 
 extern "C" void GX__Begin_800eff30(uint32_t t, uint32_t vf, uint32_t nv) {
-    g_gxBringupCounters[0].fetch_add(1, std::memory_order_relaxed);
+    CountGxBringup(0);
     OthermDumpBegin(t, vf, nv);
     if (OthermDumpActive()) {
         char vcd[27] = {};

@@ -3,6 +3,7 @@
 #include "settings_overlay.h"
 #include "runtime_config.h"
 #include "display_settings.h"
+#include "cpu_speed.h"
 #include "tray_icon.h"
 
 #include <aurora/aurora.h>
@@ -63,6 +64,7 @@ inline void Flush(bool force = false) {
 // process directly and do not run the crash/atexit paths.
 [[noreturn]] inline void ExitForAuroraWindowClose() {
     TrayIcon::Remove();
+    CpuSpeed::Restore();
     settings_overlay::ReleaseControllers();
     WindowPlacementPersistence::Flush(true);
     SaveSync::Finish();  // the last save goes up to the save server, when sync is on (a few seconds at most)

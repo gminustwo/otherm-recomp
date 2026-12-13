@@ -72,7 +72,7 @@ public sealed class TranslatedBuildShardEmitterTests
                 ], TranslationQualityMetadata.Clean, "identity"));
 
             var options = new TranslatedBuildShardOptions(
-                metadataPath, functions, output, native, BaseShardCount: 2, RegistrationShardCount: 1);
+                metadataPath, functions, output, native, BaseShardCount: 2, RegistrationShardCount: 1, KeepRegisterTraffic: true);
             var first = TranslatedBuildShardEmitter.Emit(options);
             Assert.Equal(4, first.BaseFunctionCount);
             Assert.Equal(2, first.RegisteredFunctionCount);
@@ -191,7 +191,7 @@ public sealed class TranslatedBuildShardEmitterTests
                 ], TranslationQualityMetadata.Clean, "identity"));
 
             var options = new TranslatedBuildShardOptions(
-                metadataPath, functions, output, native, BaseShardCount: 1, RegistrationShardCount: 1);
+                metadataPath, functions, output, native, BaseShardCount: 1, RegistrationShardCount: 1, KeepRegisterTraffic: true);
             TranslatedBuildShardEmitter.Emit(options);
 
             var shard = File.ReadAllText(
@@ -261,7 +261,7 @@ public sealed class TranslatedBuildShardEmitterTests
 
             var options = new TranslatedBuildShardOptions(
                 metadataPath, functions, output, native,
-                BaseShardCount: 2, RegistrationShardCount: 1);
+                BaseShardCount: 2, RegistrationShardCount: 1, KeepRegisterTraffic: true);
 
             WriteInputs("");
             var first = TranslatedBuildShardEmitter.Emit(options);

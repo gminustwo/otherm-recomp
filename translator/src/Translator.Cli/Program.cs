@@ -170,7 +170,13 @@ int RunEmitBuildShards(string[] argsTail)
             Path.GetFullPath(output),
             nativeSourcePath,
             NativeIndex: nativeIndex,
-            ResumableFunctions: string.IsNullOrWhiteSpace(resumable) ? null : ResumableFunctionRewriter.LoadList(resumable)));
+            ResumableFunctions: string.IsNullOrWhiteSpace(resumable) ? null : ResumableFunctionRewriter.LoadList(resumable),
+            KeepRegisterTraffic: HasFlag(argsTail, "--keep-register-traffic"),
+            RegisterTraffic: new RegisterTrafficOptimizer.Options(
+                CarefulBelow: project?.Inputs.Rel?.LoadAddress ?? uint.MaxValue,
+                Strict: HasFlag(argsTail, "--strict-register-traffic"))));
+        foreach (var note in result.RegisterTrafficNotes ?? [])
+            Console.WriteLine($"  register traffic: {note}");
         Console.WriteLine("[translator] emitted stable translated build graph");
         Console.WriteLine(
             $"  base functions: {result.BaseFunctionCount:N0} " +
@@ -1953,6 +1959,8 @@ static (string? Positional, CommandOption[] Options)? CommandSpec(string command
         new("--base-functions-dir", "path"),
         new("--native-source-dir", "path"),
         new("--resumable-functions", "path"),
+        new("--keep-register-traffic"),
+        new("--strict-register-traffic"),
         new("--out", "generated/build_shards")
     }),
     _ => null

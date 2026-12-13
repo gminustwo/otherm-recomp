@@ -140,6 +140,10 @@ Everything the game writes stays in its folder: `UserData\` (saves, settings, sa
 Everything the game writes stays in that folder: `UserData/` (saves, settings, save states, logs) and `Metroid.ini`
 (your controller layout, once you change it in Options > Controls). Moving the folder keeps all of it.
 
+On SteamOS, Options > Game > **Full CPU speed** lets the processor run at its full clock while the game runs (SteamOS
+holds it lower to save power) and gives SteamOS's own setting back when the game ends. It is off unless you turn it on:
+the game holds its frame rate without it, but it can shorten the pauses when a room loads, at the battery's cost.
+
 ## Installing on Android
 
 It needs a 64-bit ARM phone, tablet or handheld with Vulkan and Android 11 or newer, and a controller (Bluetooth or

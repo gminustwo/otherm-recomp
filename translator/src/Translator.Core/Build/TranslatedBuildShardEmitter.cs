@@ -16,7 +16,10 @@ public sealed record TranslatedBuildShardOptions(
     int RegistrationShardCount = 16,
     RuntimeNativeIndex? NativeIndex = null,
     // Save states: functions emitted resumable at their call sites (ResumableFunctionRewriter).
-    IReadOnlySet<uint>? ResumableFunctions = null);
+    IReadOnlySet<uint>? ResumableFunctions = null,
+    // RegisterTrafficOptimizer: off only to compare with the plain translation.
+    bool KeepRegisterTraffic = false,
+    RegisterTrafficOptimizer.Options? RegisterTraffic = null);
 
 /// <summary>
 /// Per-shard compile-cost spread for one partition. Frozen membership does not
@@ -42,7 +45,8 @@ public sealed record TranslatedBuildShardResult(
     string CMakeManifestPath,
     string? BaseCommonShardMapPath = null,
     bool BaseCommonBoundariesReused = false,
-    TranslatedShardBalance? BaseCommonBalance = null);
+    TranslatedShardBalance? BaseCommonBalance = null,
+    IReadOnlyList<string>? RegisterTrafficNotes = null);
 
 /// <summary>
 /// Emits the only generated-C++ membership consumed by CMake. The small
@@ -136,6 +140,11 @@ public static partial class TranslatedBuildShardEmitter
         }
 
         var activeBase = baseRecords.Where(static record => !record.ExcludedByNativeOverride).ToArray();
+        IReadOnlyList<string>? trafficNotes = null;
+        if (!options.KeepRegisterTraffic)
+        {
+            activeBase = ReduceRegisterTraffic(activeBase, nativeOverrides, options, out trafficNotes);
+        }
         var baseTraits = activeBase.ToDictionary(
             static record => record.Address,
             record =>
@@ -189,7 +198,43 @@ public static partial class TranslatedBuildShardEmitter
             cmakeManifestPath,
             baseCommonBoundaries?.Path,
             baseCommonBoundaries?.Reused ?? false,
-            MeasureBalance(baseCommonShards));
+            MeasureBalance(baseCommonShards),
+            trafficNotes);
+    }
+
+    /// <summary>The same functions without the register copies the whole program shows to do nothing.</summary>
+    private static FunctionRecord[] ReduceRegisterTraffic(
+        FunctionRecord[] functions,
+        NativeOverrideSets natives,
+        TranslatedBuildShardOptions options,
+        out IReadOnlyList<string> notes)
+    {
+        var contracts = Analysis.RuntimeNativeGuestEffectAnalyzer.AnalyzeDirectory(options.NativeSourceDirectory).Contracts;
+        var inputs = functions.Select(function => new RegisterTrafficInput(
+            function.Address,
+            function.SourceText ?? File.ReadAllText(function.SourcePath),
+            options.ResumableFunctions?.Contains(function.Address) == true)).ToArray();
+        var result = RegisterTrafficOptimizer.Optimize(inputs, contracts, natives.Winners,
+            options.RegisterTraffic ?? new RegisterTrafficOptimizer.Options(CarefulBelow: uint.MaxValue, Strict: false));
+        notes = result.Notes;
+        return functions.AsParallel().AsOrdered().Select(function =>
+        {
+            var source = result.Sources.GetValueOrDefault(function.Address, function.SourceText ?? File.ReadAllText(function.SourcePath));
+            var preserves = function.PreservesNonvolatileFprs || result.PreservesNonvolatileFprs.Contains(function.Address);
+            return new FunctionRecord
+            {
+                Address = function.Address,
+                Symbol = function.Symbol,
+                SourcePath = function.SourcePath,
+                SourceFingerprint = ChecksumUtilities.Sha256Hex(Encoding.UTF8.GetBytes(source)),
+                PreservesNonvolatileFprs = preserves,
+                NonvolatileFprWriteMask = preserves ? 0 : function.NonvolatileFprWriteMask,
+                DirectCalls = function.DirectCalls,
+                CompileCostWeight = function.CompileCostWeight,
+                SourceText = source,
+                ExcludedByNativeOverride = function.ExcludedByNativeOverride
+            };
+        }).ToArray();
     }
 
     private static TranslatedShardBalance? MeasureBalance(IReadOnlyList<ShardInfo> shards) =>
