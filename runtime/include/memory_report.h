@@ -11,4 +11,8 @@ namespace MemoryReport {
 // what the platform does not report.
 std::string Describe();
 
+// The same for a crash report, with the number of memory mappings on Linux and Android, where a process can run out of
+// those ("mmap failed: Out of memory") with gigabytes free (#43). Counting them takes a while: not for every frame.
+std::string DescribeForCrash();
+
 } // namespace MemoryReport
