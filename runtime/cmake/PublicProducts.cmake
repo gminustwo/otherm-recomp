@@ -342,10 +342,11 @@ endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
     set(OTHERM_BASELINE_ARCH_FLAG -march=x86-64-v3)
 elseif(OTHERM_PLATFORM_ANDROID)
-    # Cross-compiled, so -mcpu=native would describe the build machine. ARMv8.2-A (LSE atomics,
-    # RCpc loads) is the floor of every Android phone since Cortex-A55/A75.
-    set(OTHERM_ANDROID_ARCH "armv8.2-a" CACHE STRING "Android ARM ISA floor (armv8-a for older devices)")
-    set(OTHERM_BASELINE_ARCH_FLAG "-march=${OTHERM_ANDROID_ARCH}")
+    # Cross-compiled, so -mcpu=native would describe the build machine. ARMv8.0-A runs on every 64-bit
+    # device: with ARMv8.2-A the app died at its first atomic (SIGILL) on a Cortex-A53, A57, A72 or A73.
+    # Newer devices still get their own atomics, which the NDK's outlined ones pick at run time. Not a
+    # cache variable: an existing build-android would have kept the old value.
+    set(OTHERM_BASELINE_ARCH_FLAG -march=armv8-a)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
     set(OTHERM_BASELINE_ARCH_FLAG -mcpu=native)
 else()
