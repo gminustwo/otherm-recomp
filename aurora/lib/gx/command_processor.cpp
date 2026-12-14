@@ -11,6 +11,7 @@
 #include "../gfx/frame_costs.hpp"
 #include "../gfx/pipeline_cache.hpp"
 #include "../dolphin/gx/__gx.h"
+#include "gx_thread.hpp"
 #include "../gfx/texture_replacement.hpp"
 #include "../gfx/movie_frame.hpp"
 #include "dolphin/gx/GXAurora.h"
@@ -1622,6 +1623,11 @@ static void handle_bp(u32 value, bool bigEndian) {
 }
 
 extern "C" void GXApplyBPReg(u8 reg, u32 value) {
+  if (async::on()) {
+    const u8 packet[5] = {GX_LOAD_BP_REG, reg, static_cast<u8>(value >> 16), static_cast<u8>(value >> 8), static_cast<u8>(value)};
+    async::append_stream(packet, sizeof(packet));
+    return;
+  }
   const bool wasDirty = g_gxState.stateDirty;
   handle_bp((static_cast<u32>(reg) << 24) | (value & 0x00FFFFFFu), true);
   if (MergeSuspectsOn()) note_write(0, 0x100 | reg, value & 0x00FFFFFFu, wasDirty);
@@ -1650,15 +1656,11 @@ static bool cp_register_write_unchanged(u8 addr, u32 value) {
   return false;
 }
 
-// CP register handler - decodes CP register writes and updates g_gxState
-static void handle_cp(u8 addr, u32 value, bool bigEndian) {
-  if (cp_register_write_unchanged(addr, value)) return;
-
-  switch (addr) {
-  // VCD low (0x50)
-  case 0x50: {
-    auto& vd = g_gxState.vtxDesc;
-    auto& svd = g_gxState.sourceVtxDesc;
+// Decodes a vertex layout register (VCD, VAT) into `vd` and `fmts`; false for any other CP register. Shared by the
+// decoder and the producer's copy of the decoded layout (gx_thread.hpp).
+static bool decode_vertex_layout(u8 addr, u32 value, std::array<GXAttrType, MaxVtxAttr>& vd,
+                                 std::array<VtxFmt, MaxVtxFmt>& fmts) {
+  if (addr == 0x50) {  // VCD low
     vd[GX_VA_PNMTXIDX] = static_cast<GXAttrType>(bp_get(value, 1, 0));
     vd[GX_VA_TEX0MTXIDX] = static_cast<GXAttrType>(bp_get(value, 1, 1));
     vd[GX_VA_TEX1MTXIDX] = static_cast<GXAttrType>(bp_get(value, 1, 2));
@@ -1672,18 +1674,9 @@ static void handle_cp(u8 addr, u32 value, bool bigEndian) {
     vd[GX_VA_NRM] = static_cast<GXAttrType>(bp_get(value, 2, 11));
     vd[GX_VA_CLR0] = static_cast<GXAttrType>(bp_get(value, 2, 13));
     vd[GX_VA_CLR1] = static_cast<GXAttrType>(bp_get(value, 2, 15));
-    for (int attr = GX_VA_PNMTXIDX; attr <= GX_VA_CLR1; ++attr) {
-      svd[attr] = vd[attr];
-    }
-    mark_pipeline_state_dirty();
-    g_gxState.clearVtxSizeCache();
-    break;
+    return true;
   }
-
-  // VCD high (0x60)
-  case 0x60: {
-    auto& vd = g_gxState.vtxDesc;
-    auto& svd = g_gxState.sourceVtxDesc;
+  if (addr == 0x60) {  // VCD high
     vd[GX_VA_TEX0] = static_cast<GXAttrType>(bp_get(value, 2, 0));
     vd[GX_VA_TEX1] = static_cast<GXAttrType>(bp_get(value, 2, 2));
     vd[GX_VA_TEX2] = static_cast<GXAttrType>(bp_get(value, 2, 4));
@@ -1692,14 +1685,184 @@ static void handle_cp(u8 addr, u32 value, bool bigEndian) {
     vd[GX_VA_TEX5] = static_cast<GXAttrType>(bp_get(value, 2, 10));
     vd[GX_VA_TEX6] = static_cast<GXAttrType>(bp_get(value, 2, 12));
     vd[GX_VA_TEX7] = static_cast<GXAttrType>(bp_get(value, 2, 14));
-    for (int attr = GX_VA_TEX0; attr <= GX_VA_TEX7; ++attr) {
-      svd[attr] = vd[attr];
+    return true;
+  }
+  if (addr < 0x70 || addr > 0x97 || (addr & 0x0f) > 7) return false;
+  auto& vf = fmts[addr & 7];
+  switch (addr & 0xf0) {
+  case 0x70:  // VAT A
+    vf.attrs[GX_VA_POS].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 0));
+    vf.attrs[GX_VA_POS].type = static_cast<GXCompType>(bp_get(value, 3, 1));
+    vf.attrs[GX_VA_POS].frac = static_cast<u8>(bp_get(value, 5, 4));
+    vf.attrs[GX_VA_NRM].type = static_cast<GXCompType>(bp_get(value, 3, 10));
+    if (bp_get(value, 1, 31) != 0) {
+      vf.attrs[GX_VA_NRM].cnt = GX_NRM_NBT3;
+    } else {
+      vf.attrs[GX_VA_NRM].cnt = bp_get(value, 1, 9) != 0 ? GX_NRM_NBT : GX_NRM_XYZ;
+    }
+    vf.attrs[GX_VA_NRM].frac = normal_frac_bits(vf.attrs[GX_VA_NRM].type);
+    vf.attrs[GX_VA_CLR0].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 13));
+    vf.attrs[GX_VA_CLR0].type = static_cast<GXCompType>(bp_get(value, 3, 14));
+    vf.attrs[GX_VA_CLR0].frac = 0;
+    vf.attrs[GX_VA_CLR1].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 17));
+    vf.attrs[GX_VA_CLR1].type = static_cast<GXCompType>(bp_get(value, 3, 18));
+    vf.attrs[GX_VA_CLR1].frac = 0;
+    vf.attrs[GX_VA_TEX0].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 21));
+    vf.attrs[GX_VA_TEX0].type = static_cast<GXCompType>(bp_get(value, 3, 22));
+    vf.attrs[GX_VA_TEX0].frac = static_cast<u8>(bp_get(value, 5, 25));
+    break;
+  case 0x80:  // VAT B
+    vf.attrs[GX_VA_TEX1].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 0));
+    vf.attrs[GX_VA_TEX1].type = static_cast<GXCompType>(bp_get(value, 3, 1));
+    vf.attrs[GX_VA_TEX1].frac = static_cast<u8>(bp_get(value, 5, 4));
+    vf.attrs[GX_VA_TEX2].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 9));
+    vf.attrs[GX_VA_TEX2].type = static_cast<GXCompType>(bp_get(value, 3, 10));
+    vf.attrs[GX_VA_TEX2].frac = static_cast<u8>(bp_get(value, 5, 13));
+    vf.attrs[GX_VA_TEX3].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 18));
+    vf.attrs[GX_VA_TEX3].type = static_cast<GXCompType>(bp_get(value, 3, 19));
+    vf.attrs[GX_VA_TEX3].frac = static_cast<u8>(bp_get(value, 5, 22));
+    vf.attrs[GX_VA_TEX4].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 27));
+    vf.attrs[GX_VA_TEX4].type = static_cast<GXCompType>(bp_get(value, 3, 28));
+    // TEX4 frac is in VAT C
+    break;
+  default:  // VAT C
+    vf.attrs[GX_VA_TEX4].frac = static_cast<u8>(bp_get(value, 5, 0));
+    vf.attrs[GX_VA_TEX5].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 5));
+    vf.attrs[GX_VA_TEX5].type = static_cast<GXCompType>(bp_get(value, 3, 6));
+    vf.attrs[GX_VA_TEX5].frac = static_cast<u8>(bp_get(value, 5, 9));
+    vf.attrs[GX_VA_TEX6].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 14));
+    vf.attrs[GX_VA_TEX6].type = static_cast<GXCompType>(bp_get(value, 3, 15));
+    vf.attrs[GX_VA_TEX6].frac = static_cast<u8>(bp_get(value, 5, 18));
+    vf.attrs[GX_VA_TEX7].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 23));
+    vf.attrs[GX_VA_TEX7].type = static_cast<GXCompType>(bp_get(value, 3, 24));
+    vf.attrs[GX_VA_TEX7].frac = static_cast<u8>(bp_get(value, 5, 27));
+    break;
+  }
+  return true;
+}
+
+// The decoded vertex layout as it will be once every command made so far is decoded (gx_thread.hpp); producer only.
+static struct {
+  std::array<GXAttrType, MaxVtxAttr> desc{};
+  std::array<VtxFmt, MaxVtxFmt> fmts{};
+  std::array<u32, MaxVtxFmt> vtxSize{};  // per format, 0 = not worked out yet
+} s_mirror;
+
+static u32 vertex_size(const std::array<GXAttrType, MaxVtxAttr>& desc, const VtxFmt& vtxFmt) {
+  u32 vtxSize = 0;
+  for (int i = GX_VA_PNMTXIDX; i <= GX_VA_TEX7; ++i) {
+    const auto attr = static_cast<GXAttr>(i);
+    const auto& attrFmt = vtxFmt.attrs[i];
+    switch (desc[i]) {
+    case GX_NONE:
+      break;
+    case GX_DIRECT: {
+      vtxSize += comp_type_size(attr, attrFmt.type) * comp_cnt_count(attr, attrFmt.cnt);
+      break;
+    }
+    case GX_INDEX8:
+      vtxSize += (attr == GX_VA_NRM && attrFmt.cnt == GX_NRM_NBT3) ? 3 : 1;
+      break;
+    case GX_INDEX16:
+      vtxSize += (attr == GX_VA_NRM && attrFmt.cnt == GX_NRM_NBT3) ? 6 : 2;
+      break;
+    }
+  }
+  return vtxSize;
+}
+
+void mirror_vtx_layout() noexcept {
+  s_mirror.desc = g_gxState.vtxDesc;
+  s_mirror.fmts = g_gxState.vtxFmts;
+  s_mirror.vtxSize.fill(0);
+}
+
+void mirror_cp_write(u8 reg, u32 value) noexcept {
+  if (decode_vertex_layout(reg, value, s_mirror.desc, s_mirror.fmts)) s_mirror.vtxSize.fill(0);
+}
+
+// Follows the CP writes in a display list. Stops where process() would: at a command neither knows the size of.
+void mirror_list(const u8* data, u32 size, bool bigEndian) noexcept {
+  for (u32 pos = 0; pos < size;) {
+    const u8 cmd = data[pos++];
+    switch (cmd & CP_OPCODE_MASK) {
+    case CP_CMD_NOP:
+    case CP_CMD_INVAL_VTX:
+      break;
+    case CP_CMD_LOAD_BP_REG:
+    case CP_CMD_LOAD_INDX_A:
+    case CP_CMD_LOAD_INDX_B:
+    case CP_CMD_LOAD_INDX_C:
+    case CP_CMD_LOAD_INDX_D:
+      pos += 4;
+      break;
+    case CP_CMD_CALL_DL:
+      pos += 8;
+      break;
+    case CP_CMD_LOAD_CP_REG:
+      if (size - pos < 5) return;
+      mirror_cp_write(data[pos], read_u32(data + pos + 1, bigEndian));
+      pos += 5;
+      break;
+    case CP_CMD_LOAD_XF_REG:
+      if (size - pos < 4) return;
+      pos += 4 + (((read_u32(data + pos, bigEndian) >> 16) & 0xFFFF) + 1) * 4;
+      break;
+    case GX_LOAD_AURORA: {
+      if (size - pos < 2) return;
+      const u16 subCmd = read_u16(data + pos, bigEndian);
+      pos += 2;
+      if (subCmd == GX_LOAD_AURORA_VIEWPORT_RENDER) pos += 24;
+      else if (subCmd == GX_LOAD_AURORA_SCISSOR_RENDER) pos += 16;
+      else if (subCmd >= GX_LOAD_AURORA_ARRAYBASE && subCmd <= (GX_LOAD_AURORA_ARRAYBASE | 0x0f)) pos += 13;
+      else if (subCmd == GX_LOAD_AURORA_TEXOBJ) pos += 34;
+      else if (subCmd == GX_LOAD_AURORA_TLUT) pos += 23;
+      else if (subCmd == GX_LOAD_AURORA_DESTROY_TEXOBJ || subCmd == GX_LOAD_AURORA_DESTROY_TLUT) pos += 4;
+      else if (subCmd == GX_LOAD_AURORA_DESTROY_COPY_TEX) pos += 8;
+      else if (subCmd == GX_LOAD_AURORA_DEBUG_GROUP_PUSH || subCmd == GX_LOAD_AURORA_DEBUG_MARKER_INSERT) {
+        if (size - pos < 2) return;
+        pos += 2 + read_u16(data + pos, bigEndian);
+      } else if (subCmd != GX_LOAD_AURORA_INVALIDATE_TEX_ALL && subCmd != GX_LOAD_AURORA_DEBUG_GROUP_POP) return;
+      break;
+    }
+    default: {
+      if (!is_draw_cmd(cmd)) break;  // an unknown byte: process() steps over it, too
+      if (size - pos < 2) return;
+      const u32 fmt = cmd & CP_VAT_MASK;
+      u32& vtxSize = s_mirror.vtxSize[fmt];
+      if (vtxSize == 0) vtxSize = vertex_size(s_mirror.desc, s_mirror.fmts[fmt]);
+      pos += 2 + read_u16(data + pos, bigEndian) * vtxSize;
+      break;
+    }
+    }
+  }
+}
+
+GXAttrType decoded_vtx_desc(uint32_t attr) noexcept { return async::on() ? s_mirror.desc[attr] : g_gxState.vtxDesc[attr]; }
+
+bool decoded_vtx_attr_fmt_is(uint32_t fmt, uint32_t attr, GXCompCnt cnt, GXCompType type, uint8_t frac) noexcept {
+  const auto& f = (async::on() ? s_mirror.fmts : g_gxState.vtxFmts)[fmt].attrs[attr];
+  return f.cnt == cnt && f.type == type && f.frac == frac;
+}
+
+// CP register handler - decodes CP register writes and updates g_gxState
+static void handle_cp(u8 addr, u32 value, bool bigEndian) {
+  if (cp_register_write_unchanged(addr, value)) return;
+
+  if (decode_vertex_layout(addr, value, g_gxState.vtxDesc, g_gxState.vtxFmts)) {
+    auto& vd = g_gxState.vtxDesc;
+    auto& svd = g_gxState.sourceVtxDesc;
+    if (addr == 0x50) {
+      for (int attr = GX_VA_PNMTXIDX; attr <= GX_VA_CLR1; ++attr) svd[attr] = vd[attr];
+    } else if (addr == 0x60) {
+      for (int attr = GX_VA_TEX0; attr <= GX_VA_TEX7; ++attr) svd[attr] = vd[attr];
     }
     mark_pipeline_state_dirty();
     g_gxState.clearVtxSizeCache();
-    break;
+    return;
   }
 
+  switch (addr) {
   // Matrix index A (0x30)
   case 0x30: {
     g_gxState.currentPnMtx = bp_get(value, 6, 0) / 3;
@@ -1728,70 +1891,8 @@ static void handle_cp(u8 addr, u32 value, bool bigEndian) {
   }
 
   default:
-    // VAT A registers (0x70-0x77)
-    if (addr >= 0x70 && addr <= 0x77) {
-      u32 fmt = addr - 0x70;
-      auto& vf = g_gxState.vtxFmts[fmt];
-      vf.attrs[GX_VA_POS].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 0));
-      vf.attrs[GX_VA_POS].type = static_cast<GXCompType>(bp_get(value, 3, 1));
-      vf.attrs[GX_VA_POS].frac = static_cast<u8>(bp_get(value, 5, 4));
-      vf.attrs[GX_VA_NRM].type = static_cast<GXCompType>(bp_get(value, 3, 10));
-      if (bp_get(value, 1, 31) != 0) {
-        vf.attrs[GX_VA_NRM].cnt = GX_NRM_NBT3;
-      } else {
-        vf.attrs[GX_VA_NRM].cnt = bp_get(value, 1, 9) != 0 ? GX_NRM_NBT : GX_NRM_XYZ;
-      }
-      vf.attrs[GX_VA_NRM].frac = normal_frac_bits(vf.attrs[GX_VA_NRM].type);
-      vf.attrs[GX_VA_CLR0].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 13));
-      vf.attrs[GX_VA_CLR0].type = static_cast<GXCompType>(bp_get(value, 3, 14));
-      vf.attrs[GX_VA_CLR0].frac = 0;
-      vf.attrs[GX_VA_CLR1].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 17));
-      vf.attrs[GX_VA_CLR1].type = static_cast<GXCompType>(bp_get(value, 3, 18));
-      vf.attrs[GX_VA_CLR1].frac = 0;
-      vf.attrs[GX_VA_TEX0].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 21));
-      vf.attrs[GX_VA_TEX0].type = static_cast<GXCompType>(bp_get(value, 3, 22));
-      vf.attrs[GX_VA_TEX0].frac = static_cast<u8>(bp_get(value, 5, 25));
-      mark_pipeline_state_dirty();
-      g_gxState.clearVtxSizeCache();
-    }
-    // VAT B registers (0x80-0x87)
-    else if (addr >= 0x80 && addr <= 0x87) {
-      u32 fmt = addr - 0x80;
-      auto& vf = g_gxState.vtxFmts[fmt];
-      vf.attrs[GX_VA_TEX1].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 0));
-      vf.attrs[GX_VA_TEX1].type = static_cast<GXCompType>(bp_get(value, 3, 1));
-      vf.attrs[GX_VA_TEX1].frac = static_cast<u8>(bp_get(value, 5, 4));
-      vf.attrs[GX_VA_TEX2].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 9));
-      vf.attrs[GX_VA_TEX2].type = static_cast<GXCompType>(bp_get(value, 3, 10));
-      vf.attrs[GX_VA_TEX2].frac = static_cast<u8>(bp_get(value, 5, 13));
-      vf.attrs[GX_VA_TEX3].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 18));
-      vf.attrs[GX_VA_TEX3].type = static_cast<GXCompType>(bp_get(value, 3, 19));
-      vf.attrs[GX_VA_TEX3].frac = static_cast<u8>(bp_get(value, 5, 22));
-      vf.attrs[GX_VA_TEX4].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 27));
-      vf.attrs[GX_VA_TEX4].type = static_cast<GXCompType>(bp_get(value, 3, 28));
-      // TEX4 frac is in VAT C
-      mark_pipeline_state_dirty();
-      g_gxState.clearVtxSizeCache();
-    }
-    // VAT C registers (0x90-0x97)
-    else if (addr >= 0x90 && addr <= 0x97) {
-      u32 fmt = addr - 0x90;
-      auto& vf = g_gxState.vtxFmts[fmt];
-      vf.attrs[GX_VA_TEX4].frac = static_cast<u8>(bp_get(value, 5, 0));
-      vf.attrs[GX_VA_TEX5].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 5));
-      vf.attrs[GX_VA_TEX5].type = static_cast<GXCompType>(bp_get(value, 3, 6));
-      vf.attrs[GX_VA_TEX5].frac = static_cast<u8>(bp_get(value, 5, 9));
-      vf.attrs[GX_VA_TEX6].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 14));
-      vf.attrs[GX_VA_TEX6].type = static_cast<GXCompType>(bp_get(value, 3, 15));
-      vf.attrs[GX_VA_TEX6].frac = static_cast<u8>(bp_get(value, 5, 18));
-      vf.attrs[GX_VA_TEX7].cnt = static_cast<GXCompCnt>(bp_get(value, 1, 23));
-      vf.attrs[GX_VA_TEX7].type = static_cast<GXCompType>(bp_get(value, 3, 24));
-      vf.attrs[GX_VA_TEX7].frac = static_cast<u8>(bp_get(value, 5, 27));
-      mark_pipeline_state_dirty();
-      g_gxState.clearVtxSizeCache();
-    }
     // Array base addresses (0xA0-0xAF)
-    else if (addr >= 0xA0 && addr <= 0xAF) {
+    if (addr >= 0xA0 && addr <= 0xAF) {
       Log.error("CP_REG_ARRAYBASE_ID is not supported on Aurora. Use GX_LOAD_AURORA_ARRAYBASE instead.");
     }
     // Array strides (0xB0-0xBF)
@@ -2080,26 +2181,7 @@ static void handle_draw_overrun(u8 cmd, u16 vtxCount, u32 vtxSize, u32 totalVtxB
 
 // Draw command handler - parses vertices inline and caches results
 static u32 calculate_last_vtx_size(GXVtxFmt fmt) {
-  u32 vtxSize = 0;
-  const auto& vtxFmt = g_gxState.vtxFmts[fmt];
-  for (int i = GX_VA_PNMTXIDX; i <= GX_VA_TEX7; ++i) {
-    const auto attr = static_cast<GXAttr>(i);
-    const auto& attrFmt = vtxFmt.attrs[i];
-    switch (g_gxState.vtxDesc[i]) {
-    case GX_NONE:
-      break;
-    case GX_DIRECT: {
-      vtxSize += comp_type_size(attr, attrFmt.type) * comp_cnt_count(attr, attrFmt.cnt);
-      break;
-    }
-    case GX_INDEX8:
-      vtxSize += (attr == GX_VA_NRM && attrFmt.cnt == GX_NRM_NBT3) ? 3 : 1;
-      break;
-    case GX_INDEX16:
-      vtxSize += (attr == GX_VA_NRM && attrFmt.cnt == GX_NRM_NBT3) ? 6 : 2;
-      break;
-    }
-  }
+  const u32 vtxSize = vertex_size(g_gxState.vtxDesc, g_gxState.vtxFmts[fmt]);
 
   g_gxState.lastVtxFmt = fmt;
   g_gxState.lastVtxSize = vtxSize;
@@ -3109,7 +3191,6 @@ bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, ui
                      uint32_t vertexBytes) {
   ZoneScoped;
   ProcessTimer timer;
-  count_draw();
   if (vertices == nullptr || vtxCount == 0 || vertexBytes == 0) {
     return false;
   }
@@ -3118,9 +3199,18 @@ bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, ui
     __GXSetDirtyState();
   }
 
+  if (async::on()) {
+    async::submit_raw_draw(prim, fmt, vertices, vtxCount, vertexBytes);
+    return true;
+  }
   // Raw bridge draws consume live decoded GX state that is also maintained by the HLE producer.
   drain();
+  return decode_raw_draw(prim, fmt, vertices, vtxCount, vertexBytes);
+}
 
+bool decode_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, uint16_t vtxCount, uint32_t vertexBytes) {
+  ProcessTimer timer;
+  count_draw();
   u32 vtxSize;
   if (g_gxState.lastVtxFmt == fmt) LIKELY {
     vtxSize = g_gxState.lastVtxSize;

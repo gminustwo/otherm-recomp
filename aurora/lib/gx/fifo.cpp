@@ -1,5 +1,6 @@
 #include "fifo.hpp"
 #include "command_processor.hpp"
+#include "gx_thread.hpp"
 #include "../gfx/common.hpp"
 #include "../internal.hpp"
 
@@ -25,6 +26,7 @@ uint32_t sDlWritePos = 0;
 
 void init() {
   constexpr uint32_t initialCapacity = 64 * 1024;
+  if (async::on()) async::sync();
   reset_cp_register_cache();
   free(detail::sBufferData);
   detail::sBufferData = static_cast<uint8_t*>(malloc(initialCapacity));
@@ -74,6 +76,10 @@ static void note_drain_wait(uint64_t nanos) noexcept {
 }
 
 void drain() {
+  if (async::on()) {
+    async::sync();
+    return;
+  }
   // SEALED, not DONE.
   const auto waited = aurora::wait_for_frame_worker_sealed();
   if (waited.count() > 0) UNLIKELY {

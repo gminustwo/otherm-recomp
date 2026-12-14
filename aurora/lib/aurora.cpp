@@ -10,6 +10,7 @@
 #include "gx/gx.hpp"
 #include "dolphin/vi/vi_internal.hpp"
 #include "gx/fifo.hpp"
+#include "gx/gx_thread.hpp"
 #include "gx/frame_interpolation.hpp"
 #include "gx/shader_info.hpp"
 #include "imgui.hpp"
@@ -245,6 +246,20 @@ bool begin_frame_impl(bool pumpEvents, ImGuiFramePolicy imguiPolicy = ImGuiFrame
 bool begin_frame_render_state_impl(ImGuiFramePolicy imguiPolicy, bool* imguiNewFrameOwed) noexcept;
 void end_frame_impl(bool pumpEvents, bool drainFifo);
 
+// Lets the graphics thread (gx/gx_thread.hpp) finish what is queued; nothing without it or with nothing queued.
+void finish_queued_gx() {
+#ifdef AURORA_ENABLE_GX
+  if (gx::fifo::async::on() && gx::fifo::async::pending()) gx::fifo::drain();
+#endif
+}
+bool gx_thread_is_current() noexcept {
+#ifdef AURORA_ENABLE_GX
+  return gx::fifo::async::on_worker();
+#else
+  return false;
+#endif
+}
+
 // The two publication points of a frame-worker cycle, cleared together under `mutex`. Sealed:
 // producer-shared renderer state is free again. Done: slots encoded, presented, ImGui restarted.
 enum class FrameWorkerPhase {
@@ -408,7 +423,9 @@ bool wait_for_frame_worker_private_for(FrameWorkerPhase phase, std::chrono::micr
   lock.unlock();
   // Both phases service the guest's alarm/retrace pump identically; the
   // producer must keep its own timing alive however long it waits.
-  if (const auto callback = g_frameWorkerWaitCallback.load(std::memory_order_acquire)) {
+  // (The graphics thread waits here, too, and has no guest timers to serve.)
+  if (const auto callback = g_frameWorkerWaitCallback.load(std::memory_order_acquire);
+      callback && !gx_thread_is_current()) {
     callback();
   }
   return false;
@@ -1524,6 +1541,7 @@ wgpu::BindGroup encode_presentation_snapshot(wgpu::CommandEncoder& encoder,
 void shutdown() noexcept {
   stop_frame_worker();
 #ifdef AURORA_ENABLE_GX
+  gx::fifo::async::abandon();  // after the frame worker, which it may be waiting for
   stop_presenter();
   g_presentationImagePools = {};
   g_metalfxSlots = {};
@@ -2181,6 +2199,7 @@ bool begin_frame() noexcept {
     }
   }
 
+  finish_queued_gx();  // the frame is prepared on this thread: nothing may decode meanwhile
   const bool prepared = begin_frame_impl(false);
   {
     std::lock_guard lock(g_frameWorker.mutex);
@@ -2249,7 +2268,33 @@ void aurora_present_last_display_copy() { aurora::gx::set_display_copy_present_s
 void aurora_set_frame_worker_wait_callback(AuroraFrameWorkerWaitCallback callback) {
   aurora::g_frameWorkerWaitCallback.store(callback, std::memory_order_release);
 }
-void aurora_wait_for_frame_worker() { aurora::wait_for_frame_worker(); }
+void aurora_wait_for_frame_worker() {
+  aurora::finish_queued_gx();
+  aurora::wait_for_frame_worker();
+}
+void aurora_set_gx_thread(bool enabled) {
+#ifdef AURORA_ENABLE_GX
+  aurora::gx::fifo::async::set_enabled(enabled);
+#else
+  (void)enabled;
+#endif
+}
+bool aurora_gx_thread_on() {
+#ifdef AURORA_ENABLE_GX
+  return aurora::gx::fifo::async::on();
+#else
+  return false;
+#endif
+}
+void aurora_gx_finish() { aurora::finish_queued_gx(); }
+void aurora_gx_store_when_reached(uint16_t* address, uint16_t value) {
+#ifdef AURORA_ENABLE_GX
+  aurora::gx::fifo::async::apply([=] { __atomic_store_n(address, value, __ATOMIC_RELEASE); });
+  if (aurora::gx::fifo::async::on()) aurora::gx::fifo::async::publish();
+#else
+  *address = value;
+#endif
+}
 bool aurora_wait_for_frame_worker_for(uint32_t timeoutMicros) {
   return aurora::wait_for_frame_worker_for(std::chrono::microseconds(timeoutMicros));
 }
@@ -2403,6 +2448,7 @@ bool aurora_button_icon_marker(int id) {
 }
 bool aurora_flush_efb_copies_to_ram() {
 #ifdef AURORA_ENABLE_GX
+  aurora::finish_queued_gx();  // a copy may still be queued
   if (!aurora::gfx::efb_ram::has_pending()) {
     return true;
   }
@@ -2440,6 +2486,7 @@ bool aurora_flush_efb_copies_to_ram() {
 }
 bool aurora_flush_efb_copy_to_ram(void* dest) {
 #ifdef AURORA_ENABLE_GX
+  aurora::finish_queued_gx();  // the copy may still be queued
   if (dest == nullptr || !aurora::gfx::efb_ram::has_pending(dest)) {
     return false;
   }

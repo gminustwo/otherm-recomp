@@ -2,6 +2,7 @@
 #include "__gx.h"
 
 #include "../../gx/fifo.hpp"
+#include "../../gx/gx_thread.hpp"
 
 #include <cstring>
 
@@ -84,6 +85,7 @@ GXFifoObj* GXInit(void* base, u32 size) {
     GX_WRITE_U8(8);
     GX_WRITE_U8(i | 0x80);
     GX_WRITE_U32(__gx->vatB[i]);
+    if (aurora::gx::fifo::async::on()) aurora::gx::fifo::mirror_cp_write(i | 0x80, __gx->vatB[i]);
   }
 
   // XF register init: error/mode control + dual-tex transform
@@ -338,6 +340,11 @@ void __GXSetVCD() {
   // Write VCD lo and hi to CP registers
   GX_WRITE_SOME_REG4(8, 0x50, __gx->vcdLo, -12);
   GX_WRITE_SOME_REG4(8, 0x60, __gx->vcdHi, -12);
+  const bool mirror = aurora::gx::fifo::async::on() && !aurora::gx::fifo::in_display_list();
+  if (mirror) {
+    aurora::gx::fifo::mirror_cp_write(0x50, __gx->vcdLo);
+    aurora::gx::fifo::mirror_cp_write(0x60, __gx->vcdHi);
+  }
 
   // Write XF vertex specs
   u32 nCols = 0;
@@ -393,11 +400,17 @@ void __GXSetVCD() {
 }
 
 void __GXSetVAT() {
+  const bool mirror = aurora::gx::fifo::async::on() && !aurora::gx::fifo::in_display_list();
   for (u8 i = 0; i < 8; i++) {
     if (__gx->dirtyVAT & (1 << i)) {
       GX_WRITE_SOME_REG4(8, i | 0x70, __gx->vatA[i], i - 12);
       GX_WRITE_SOME_REG4(8, i | 0x80, __gx->vatB[i], i - 12);
       GX_WRITE_SOME_REG4(8, i | 0x90, __gx->vatC[i], i - 12);
+      if (mirror) {
+        aurora::gx::fifo::mirror_cp_write(i | 0x70, __gx->vatA[i]);
+        aurora::gx::fifo::mirror_cp_write(i | 0x80, __gx->vatB[i]);
+        aurora::gx::fifo::mirror_cp_write(i | 0x90, __gx->vatC[i]);
+      }
     }
   }
   __gx->dirtyVAT = 0;

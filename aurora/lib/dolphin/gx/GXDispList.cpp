@@ -3,6 +3,7 @@
 
 #include "../../gx/command_processor.hpp"
 #include "../../gx/fifo.hpp"
+#include "../../gx/gx_thread.hpp"
 #include "../../gfx/common.hpp"
 
 #include <cstring>
@@ -75,7 +76,7 @@ u32 GXEndDisplayList() {
   return bytesWritten;
 }
 
-void GXCallDisplayList(const void* data, u32 nbytes) {
+static void call_display_list(const void* data, u32 nbytes, bool cpWrites) {
   // Flush any pending dirty state before calling
   if (__gx->dirtyState != 0) {
     __GXSetDirtyState();
@@ -92,10 +93,19 @@ void GXCallDisplayList(const void* data, u32 nbytes) {
     return;
   }
 
+  if (aurora::gx::fifo::async::on()) {
+    aurora::gx::fifo::async::submit_list(static_cast<const u8*>(data), nbytes, true, cpWrites);
+    return;
+  }
+
   // Decode the display list immediately while its borrowed resources are valid.
   aurora::gx::fifo::drain();
   process_display_list(static_cast<const u8*>(data), nbytes, true);
 }
+
+void GXCallDisplayList(const void* data, u32 nbytes) { call_display_list(data, nbytes, true); }
+
+void GXCallDisplayListNoCp(const void* data, u32 nbytes) { call_display_list(data, nbytes, false); }
 
 void GXCallDisplayListLE(const void* data, u32 nbytes) {
   // Flush any pending dirty state before calling
@@ -106,6 +116,11 @@ void GXCallDisplayListLE(const void* data, u32 nbytes) {
   // Flush pending primitives
   if (*reinterpret_cast<u32*>(&__gx->vNum) != 0) {
     __GXSendFlushPrim();
+  }
+
+  if (aurora::gx::fifo::async::on()) {
+    aurora::gx::fifo::async::submit_list(static_cast<const u8*>(data), nbytes, false, true);
+    return;
   }
 
   // Decode little-endian lists separately after finishing the normal FIFO work.

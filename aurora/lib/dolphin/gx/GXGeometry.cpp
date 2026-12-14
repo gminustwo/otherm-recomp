@@ -1,5 +1,6 @@
 #include "gx.hpp"
 #include "__gx.h"
+#include "../../gx/gx_thread.hpp"
 #include "dolphin/gd/GDGeometry.h"
 #include "../../gx/fifo.hpp"
 
@@ -154,15 +155,14 @@ static inline void SETVAT(u32* va, u32* vb, u32* vc, GXAttr attr, GXCompCnt cnt,
 }
 
 static inline bool AuroraVtxDescDiffers(GXAttr attr, GXAttrType type) {
-  return attr >= GX_VA_PNMTXIDX && attr < GX_VA_MAX_ATTR && g_gxState.vtxDesc[attr] != type;
+  return attr >= GX_VA_PNMTXIDX && attr < GX_VA_MAX_ATTR && aurora::gx::fifo::decoded_vtx_desc(attr) != type;
 }
 
 static inline bool AuroraVtxAttrFmtDiffers(GXVtxFmt vtxfmt, GXAttr attr, GXCompCnt cnt, GXCompType type, u8 frac) {
   if (vtxfmt < GX_VTXFMT0 || vtxfmt >= GX_MAX_VTXFMT || attr < GX_VA_POS || attr >= GX_VA_MAX_ATTR) {
     return true;
   }
-  const auto& fmt = g_gxState.vtxFmts[vtxfmt].attrs[attr];
-  return fmt.cnt != cnt || fmt.type != type || fmt.frac != frac;
+  return !aurora::gx::fifo::decoded_vtx_attr_fmt_is(vtxfmt, attr, cnt, type, frac);
 }
 
 extern "C" {
@@ -190,7 +190,7 @@ void GXSetVtxDesc(GXAttr attr, GXAttrType type) {
 
 void GXSetSourceVtxDesc(GXAttr attr, GXAttrType type) {
   if (attr >= GX_VA_PNMTXIDX && attr < GX_VA_MAX_ATTR) {
-    g_gxState.sourceVtxDesc[attr] = type;
+    aurora::gx::fifo::async::apply([=] { g_gxState.sourceVtxDesc[attr] = type; });
   }
 }
 

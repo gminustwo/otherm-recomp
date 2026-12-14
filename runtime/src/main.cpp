@@ -1812,6 +1812,16 @@ int RuntimeMain(int argc, char** argv) {
                   << (auroraInfo.gpuCompatActive ? "on" : "off") << std::endl;
         aurora_set_frame_worker_wait_callback(ServiceGuestTimingDuringAuroraFrameWait);
         GxGuestWrite::InstallAuroraHooks();
+        // Decoding the game's GX commands takes a third of its thread: on a processor with few, slow cores (a modded
+        // Switch: four at 1.6 GHz or less) it gets a core of its own. OTHERM_GX_THREAD=1 or 0 decides it anywhere.
+        {
+            const char* gxThread = std::getenv("OTHERM_GX_THREAD");
+            bool on = gxThread != nullptr && gxThread[0] == '1';
+#if defined(__ANDROID__)
+            if (gxThread == nullptr) on = std::thread::hardware_concurrency() <= 4;
+#endif
+            aurora_set_gx_thread(on);
+        }
         DisplaySettings::OnFrameBoundary(auroraInfo.windowSize.native_fb_width,
                                          auroraInfo.windowSize.native_fb_height);
         settings_overlay::InitializeRuntimeSettings();

@@ -78,7 +78,8 @@ void begin_display_list(uint8_t* buf, uint32_t size);
 uint32_t end_display_list();
 bool in_display_list();
 
-// Drain the internal FIFO buffer through the command processor
+// Drain the internal FIFO buffer through the command processor. When it returns, every command made so far is decoded
+// and the decoded state is the caller's, with the graphics thread on too (gx_thread.hpp).
 void drain();
 
 // Internal buffer inspection

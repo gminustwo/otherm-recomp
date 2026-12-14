@@ -177,8 +177,9 @@ PPC_NATIVE_OVERRIDE_VOID(800f0bc0, GX__CopyDisp_800f0bc0, (uint32_t da, uint32_t
 extern "C" void GX__CopyTex_800f0d00(uint32_t da, uint32_t c) {
     CountGxBringup(2);
     EnsureAuroraFrameActive();
-    // Match GX FIFO ordering: texture copies observe all prior draws.
-    GXDrawDone();
+    // Match GX FIFO ordering: texture copies observe all prior draws. (On the graphics thread the copy itself takes
+    // its place among them.)
+    if (!aurora_gx_thread_on()) GXDrawDone();
     const uint16_t rawSrcLeft = g_texCopyState.srcLeft;
     const uint16_t rawSrcTop = g_texCopyState.srcTop;
     const uint16_t rawSrcWidth = g_texCopyState.srcWidth;
