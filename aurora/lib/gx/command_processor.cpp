@@ -1493,7 +1493,9 @@ static void handle_bp(u32 value, bool bigEndian) {
     break;
   }
   case 0x4D: {
-    g_gxState.dispCopyDstWidth = static_cast<u16>(((bp_get(value, 10, 0) << 5) + 31u) >> 1);
+    // The destination's stride in 32 bytes, two bytes a pixel. (Rounded up, 640 became 655: the whole picture was
+    // resampled to a copy 2.3% wider than it was drawn, and back.)
+    g_gxState.dispCopyDstWidth = static_cast<u16>(bp_get(value, 10, 0) << 4);
     break;
   }
   case 0x4E: {
