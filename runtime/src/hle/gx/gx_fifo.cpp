@@ -353,6 +353,21 @@ void SubmitAttribute(GXAttr attr, float* comps, const VtxAttrFmt& fmt, const u32
 // `val` is a raw big-endian bit pattern: the FIFO stream is type-agnostic, and
 // the float entry point converts before it gets here.
 void HleFifoWrite(u32 val, uint32_t sizeBytes) {
+    // A command still short of bytes only grows.
+    if (auto& s = g_hleGxState; !s.inBegin && sizeBytes == 4 && s.fifoByteCount + 4 < s.fifoNeeded &&
+                                s.fifoReadOffset + s.fifoByteCount + 4 <= s.fifoBytes.size()) {
+        BigEndian::Write32(s.fifoBytes.data() + s.fifoReadOffset + s.fifoByteCount, val);
+        s.fifoByteCount += 4;
+        return;
+    }
+    g_hleGxState.fifoNeeded = 0;
+    // Too few bytes for the command at the front, which needs `needed`
+    auto shortOf = [](size_t needed) {
+        if (g_hleGxState.fifoByteCount >= needed) return false;
+        g_hleGxState.fifoNeeded = needed;
+        return true;
+    };
+
     auto resetFifoBuffer = [&]() {
         g_hleGxState.fifoReadOffset = 0;
         g_hleGxState.fifoByteCount = 0;
@@ -438,7 +453,7 @@ void HleFifoWrite(u32 val, uint32_t sizeBytes) {
         }
 
         if (cmd == GX_LOAD_BP_REG_CMD) {
-            if (g_hleGxState.fifoByteCount < 5) break;
+            if (shortOf(5)) break;
             const uint32_t bpWord = ReadBE32(data + 1);
             GXApplyBPReg(static_cast<uint8_t>(bpWord >> 24), bpWord & 0x00FFFFFFu);
             if (!consumeBytes(5, sink)) break;
@@ -446,7 +461,7 @@ void HleFifoWrite(u32 val, uint32_t sizeBytes) {
         }
 
         if (opcode == GX_LOAD_CP_REG_CMD) {
-            if (g_hleGxState.fifoByteCount < 6) break;
+            if (shortOf(6)) break;
             const uint8_t reg = data[1];
             const uint32_t cpValue = ReadBE32(data + 2);
             GxCpDecode::ApplyCpRegWrite(reg, cpValue);
@@ -455,28 +470,28 @@ void HleFifoWrite(u32 val, uint32_t sizeBytes) {
         }
 
         if (opcode == GX_LOAD_XF_REG_CMD) {
-            if (g_hleGxState.fifoByteCount < 5) break;
+            if (shortOf(5)) break;
             const uint16_t countWords = ReadBE16(data + 1);
             const uint32_t packetBytes = 1u + 4u + (static_cast<uint32_t>(countWords) + 1u) * 4u;
-            if (g_hleGxState.fifoByteCount < packetBytes) break;
-            GXCallDisplayList(data, packetBytes);
+            if (shortOf(packetBytes)) break;
+            GXCallDisplayListNoCp(data, packetBytes);
             GXMarkFrameWork();
             if (!consumeBytes(packetBytes, sink)) break;
             continue;
         }
 
         if (opcode >= GX_LOAD_INDX_A_CMD && opcode <= GX_LOAD_INDX_D_CMD) {
-            if (g_hleGxState.fifoByteCount < 5) break;
+            if (shortOf(5)) break;
             const uint32_t xfValue = ReadBE32(data + 1);
             ApplyIndexedXfArrayForPacket(cmd, xfValue);
-            GXCallDisplayList(data, 5);
+            GXCallDisplayListNoCp(data, 5);
             GXMarkFrameWork();
             if (!consumeBytes(5, sink)) break;
             continue;
         }
 
         if (opcode == GX_CMD_CALL_DL_CMD) {
-            if (g_hleGxState.fifoByteCount < 9) break;
+            if (shortOf(9)) break;
             const uint32_t listAddr = ReadBE32(data + 1);
             const uint32_t listSize = ReadBE32(data + 5);
             if (!consumeBytes(9, sink)) break;
@@ -487,14 +502,14 @@ void HleFifoWrite(u32 val, uint32_t sizeBytes) {
         }
 
         if (IsDrawOpcode(opcode)) {
-            if (g_hleGxState.fifoByteCount < 3) break;
+            if (shortOf(3)) break;
             const uint16_t vtxCount = ReadBE16(data + 1);
             const GXVtxFmt vtxFmt = static_cast<GXVtxFmt>(cmd & GX_VAT_MASK_CMD);
             const GXPrimitive prim = OpcodeToGXPrimitive(cmd);
             uint32_t rawVertexSize = 0;
             if (TryGetRawDirectFifoVertexSize(vtxFmt, rawVertexSize)) {
                 const uint32_t packetBytes = 3u + static_cast<uint32_t>(vtxCount) * rawVertexSize;
-                if (g_hleGxState.fifoByteCount < packetBytes) {
+                if (shortOf(packetBytes)) {
                     break;
                 }
                 if (TrySubmitRawDirectFifoDraw(data, packetBytes, prim, vtxFmt, vtxCount)) {
@@ -712,7 +727,7 @@ static uint32_t ApplyFifoPacketsDirect(const uint8_t* data, uint32_t sizeBytes) 
             const uint16_t countWords = ReadBE16(packet + 1);
             const uint32_t packetBytes = 1u + 4u + (static_cast<uint32_t>(countWords) + 1u) * 4u;
             if (avail < packetBytes) break;
-            GXCallDisplayList(packet, packetBytes);
+            GXCallDisplayListNoCp(packet, packetBytes);
             GXMarkFrameWork();
             offset += packetBytes;
             continue;

@@ -454,6 +454,7 @@ bool Serialize(std::vector<uint8_t>& out, const Continuations& continuations, st
 }
 
 void Save() {
+    aurora_gx_finish();  // the draw sync tokens still queued belong in the saved memory
     Continuations continuations;
     std::string error;
     const auto began = std::chrono::steady_clock::now();
@@ -609,6 +610,7 @@ void Load() {
     }
 
     // From here the running guest is replaced.
+    aurora_gx_finish();  // (nothing may still read its memory)
     std::memcpy(Memory::GetPointer(kMem1Base, Memory::kMem1Size), mem1Bytes, Memory::kMem1Size);
     std::memcpy(Memory::GetPointer(kMem2Base, Memory::kMem2Size), mem2Bytes, Memory::kMem2Size);
     std::memcpy(Memory::GetPointer(kLockedCacheBase, kLockedCacheSize), lcBytes, kLockedCacheSize);

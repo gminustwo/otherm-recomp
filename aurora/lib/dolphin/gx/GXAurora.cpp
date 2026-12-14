@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "__gx.h"
+#include "../../gx/gx_thread.hpp"
 #include "gx.hpp"
 #include "../../window.hpp"
 #include "../vi/vi_internal.hpp"
@@ -45,7 +46,7 @@ void AuroraSetViewportPolicy(AuroraViewportPolicy policy) {
     // Finish commands using the old framebuffer mapping before changing it.
     aurora::gx::fifo::drain();
   }
-  g_gxState.viewportPolicy = policy;
+  if (changed) g_gxState.viewportPolicy = policy;
   aurora::window::set_frame_buffer_aspect_fit(policy == AURORA_VIEWPORT_FIT);
   aurora::window::set_fixed_aspect(policy == AURORA_VIEWPORT_16_9 ? 16.f / 9.f : 0.f);
   aurora::window::set_present_surface_fill(policy == AURORA_VIEWPORT_STRETCH);
@@ -182,8 +183,10 @@ void GXRestoreViewportScissorRender() {
 }
 
 void GXSetTexCopySrcRender(u16 left, u16 top, u16 wd, u16 ht) {
-  aurora::gx::g_gxState.texCopySrc = {left, top, wd, ht};
-  aurora::gx::g_gxState.texCopySrcRenderSpace = true;
+  aurora::gx::fifo::async::apply([=] {
+    aurora::gx::g_gxState.texCopySrc = {left, top, wd, ht};
+    aurora::gx::g_gxState.texCopySrcRenderSpace = true;
+  });
 }
 
 void GXCreateFrameBuffer(u32 width, u32 height) {

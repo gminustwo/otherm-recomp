@@ -1,6 +1,7 @@
 #include "movie_frame.hpp"
 
 #include "../internal.hpp"
+#include "../gx/gx_thread.hpp"
 #include "../webgpu/gpu.hpp"
 #include "texture.hpp"
 
@@ -540,6 +541,8 @@ extern "C" void AuroraSetMoviePicture(const void* guestTexture, AuroraMovieSourc
 
 extern "C" void AuroraSetMovieProvider(void (*provider)(void* user), void* user) {
   using namespace aurora::gfx::movie_frame;
+  // The provider reads what the game just wrote, inside the draw: that only works on the game's own thread.
+  if (provider != nullptr) aurora::gx::fifo::async::set_enabled(false);
   g_providerUser.store(user, std::memory_order_release);
   g_provider.store(provider, std::memory_order_release);
 }

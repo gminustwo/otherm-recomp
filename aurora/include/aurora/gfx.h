@@ -131,6 +131,17 @@ typedef enum {
 } AuroraCopyStyle;
 void aurora_set_next_copy_style(AuroraCopyStyle style);
 
+// Decodes GX commands on a thread of their own, as the console's GPU read them beside the CPU (off by default; from the
+// thread that makes the GX calls). For processors whose single cores are slow. What a command points to (textures,
+// vertex arrays, indexed matrices) is then read later, so it may only change after GXDrawDone, a draw sync token
+// (aurora_gx_store_when_reached) or aurora_gx_finish.
+void aurora_set_gx_thread(bool enabled);
+bool aurora_gx_thread_on();
+// Waits until every GX command made so far is decoded. Cheap with nothing queued.
+void aurora_gx_finish();
+// Stores `value` when the decoder gets here in the commands: a draw sync token. At once without the thread.
+void aurora_gx_store_when_reached(uint16_t* address, uint16_t value);
+
 // Guest-RAM write tracking. `generation` changes whenever guest RAM covering a host range was
 // written (or returns AURORA_GUEST_WRITE_UNTRACKED); `notify` reports writes aurora made itself.
 #define AURORA_GUEST_WRITE_UNTRACKED UINT64_MAX

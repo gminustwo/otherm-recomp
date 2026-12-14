@@ -6,6 +6,8 @@ extern "C" void aurora_otherm_vtx_state(uint8_t* desc26, uint8_t* fmt8x26x3);
 #include "gx_cp_decode.h"
 #include "isa/big_endian.h"
 
+#include <aurora/gfx.h>
+
 #include <cstdlib>
 #include <optional>
 #include <unordered_map>
@@ -335,6 +337,28 @@ struct DlScanCacheRecord {
 struct DlScanCacheState {
     std::unordered_map<uint64_t, DlScanCacheRecord> entries{};
     size_t storedCommandBytes = 0;
+    // The records found last, by the low bits of their key: thousands of lists are called again every frame, and a
+    // walk through the map's nodes misses the CPU cache at each step. Records stay where they are until Clear().
+    static constexpr size_t kRecent = 16384;  // a busy scene calls ~10k distinct lists a frame
+    struct Recent {
+        uint64_t key = 0;
+        DlScanCacheRecord* record = nullptr;
+    };
+    std::vector<Recent> recent = std::vector<Recent>(kRecent);
+
+    DlScanCacheRecord* Find(uint64_t key) {
+        auto& slot = recent[(key ^ (key >> 32)) & (kRecent - 1)];
+        if (slot.record != nullptr && slot.key == key) return slot.record;
+        const auto it = entries.find(key);
+        if (it == entries.end()) return nullptr;
+        slot = {key, &it->second};
+        return slot.record;
+    }
+    void Clear() {
+        entries.clear();
+        storedCommandBytes = 0;
+        std::fill(recent.begin(), recent.end(), Recent{});
+    }
 };
 
 static uint64_t HashScanLayoutState() {
@@ -390,9 +414,8 @@ static DlScanCacheProbe ProbeDlScanCache(const uint8_t* list, uint32_t listAddr,
 
     auto& s_cache = DlScanCache();
     const uint64_t key = DlScanCacheKey(listAddr, nbytes, layoutHash);
-    const auto it = s_cache.entries.find(key);
-    if (it != s_cache.entries.end()) {
-        auto& record = it->second;
+    if (DlScanCacheRecord* const found = s_cache.Find(key)) {
+        auto& record = *found;
         const auto& entry = record.result;
         const bool identityMatches = entry.listAddr == CanonicalizeGxMainRamAddress(listAddr) &&
                                      entry.nbytes == nbytes && entry.layoutHash == layoutHash;
@@ -437,8 +460,7 @@ static void StoreDlScanCache(uint32_t listAddr, uint32_t nbytes, uint64_t layout
                                  cpWrites.size() * sizeof(DlCpWrite);
     if ((!replacing && s_cache.entries.size() >= kDlScanCacheMaxEntries) ||
         s_cache.storedCommandBytes - replacedBytes + incomingBytes > kDlScanCacheMaxStoredBytes) {
-        s_cache.entries.clear();
-        s_cache.storedCommandBytes = 0;
+        s_cache.Clear();
         replacing = false;
         replacedBytes = 0;
     }
@@ -673,13 +695,13 @@ struct DlInterpretVisitor {
         return true;
     }
     bool OnXfReg(const uint8_t* cmdPtr, uint32_t payloadBytes) {
-        GXCallDisplayList(cmdPtr, 1u + payloadBytes);
+        GXCallDisplayListNoCp(cmdPtr, 1u + payloadBytes);
         GXMarkFrameWork();
         return true;
     }
     bool OnIndexedXf(const uint8_t* cmdPtr, uint8_t cmd, uint32_t value) {
         ApplyIndexedXfArrayForPacket(cmd, value);
-        GXCallDisplayList(cmdPtr, 5);
+        GXCallDisplayListNoCp(cmdPtr, 5);
         GXMarkFrameWork();
         return true;
     }
@@ -1002,6 +1024,10 @@ static uint32_t GetIndexedAttrElementSizeBytes(GXAttr attr, const VtxAttrFmt& fm
 
 static void ApplyAuroraVtxAttrFmt(GXVtxFmt fmt) {
     const bool hadValidState = s_appliedVtxAttrFmtValid;
+    // The mirror is a copy of HLE state as it still is (SyncAppliedVtxStateFromHleReal): nothing below would differ.
+    if (hadValidState && s_appliedVtxStateMatchesHle && s_appliedVtxStateGeneration == g_hleGxState.vtxStateGeneration) {
+        return;
+    }
     // Rows other than `fmt` keep their contents and every write below copies
     // g_hleGxState, so an already-matching mirror still matches. Only the rebuild
     // from an invalidated mirror leaves the untouched rows divergent.
@@ -1090,6 +1116,7 @@ static bool ApplyAuroraArraysForDisplayList(const std::array<uint32_t, GX_VA_MAX
             ApplyAuroraArrayIfChanged(gxAttr, hostPtr, span, static_cast<uint8_t>(arr.stride));
             continue;
         }
+        aurora_gx_finish();  // the draws already queued may still read the buffer reused here
         auto& packed = s_packedArrays[attr][++s_packedArrayCursor[attr] & 1u];
         if (!PackIndexedAttrData(hostPtr, arr.stride, count, elemSize, packed)) {
             ok = false;
@@ -1242,7 +1269,8 @@ extern "C" void GX__CallDisplayList_800f3b90(uint32_t listAddr, uint32_t nbytes)
 
         // The scan a cached record came from already walked the list for this,
         // so only a miss pays for DisplayListMayContainDraw.
-        const bool auroraList = ListHasAuroraCommand(list, nbytes);
+        // (A list with one never gets a record below.)
+        const bool auroraList = cached == nullptr && ListHasAuroraCommand(list, nbytes);
         if (auroraList) g_boundTexMaps.fill(BoundTexInfo{});
         { static int s_callLog = 0;
           if (s_callLog++ < 60) RT_LOGF(RT_TAG_GX, "[gxdl] call 0x%08X %u bytes aurora=%d\n", listAddr, nbytes, auroraList ? 1 : 0); }  // the list rebinds textures behind the cache
@@ -1259,9 +1287,13 @@ extern "C" void GX__CallDisplayList_800f3b90(uint32_t listAddr, uint32_t nbytes)
             SyncAppliedVtxStateFromHleReal();
             return;
         }
-        std::array<uint32_t, GX_VA_MAX_ATTR> maxIdx{}; std::array<bool, GX_VA_MAX_ATTR> sawIdx{};
-        std::array<uint32_t, GX_VA_MAX_ATTR> maxXfIdx{}; std::array<uint32_t, GX_VA_MAX_ATTR> maxXfBytes{};
-        std::array<bool, GX_VA_MAX_ATTR> sawXfIdx{};
+        DlScanCacheEntry scanned;  // filled only without a record
+        const DlScanCacheEntry& scan = cached != nullptr ? cached->result : scanned;
+        const auto& maxIdx = scan.maxIdx;
+        const auto& sawIdx = scan.sawIdx;
+        const auto& maxXfIdx = scan.maxXfIdx;
+        const auto& maxXfBytes = scan.maxXfBytes;
+        const auto& sawXfIdx = scan.sawXfIdx;
         GXVtxFmt dlVtxFmt = GX_MAX_VTXFMT; bool dlVtxFmtMixed = false;
         bool dlHasNestedDl = false;
         bool dlHasArrayStateWrites = false;
@@ -1279,11 +1311,6 @@ extern "C" void GX__CallDisplayList_800f3b90(uint32_t listAddr, uint32_t nbytes)
         if (cached != nullptr) {
             const auto& entry = cached->result;
             scanOk = entry.scanOk;
-            maxIdx = entry.maxIdx;
-            sawIdx = entry.sawIdx;
-            maxXfIdx = entry.maxXfIdx;
-            maxXfBytes = entry.maxXfBytes;
-            sawXfIdx = entry.sawXfIdx;
             dlVtxFmt = entry.dlVtxFmt;
             dlVtxFmtMixed = entry.dlVtxFmtMixed;
             dlHasNestedDl = entry.dlHasNestedDl;
@@ -1314,7 +1341,8 @@ extern "C" void GX__CallDisplayList_800f3b90(uint32_t listAddr, uint32_t nbytes)
             // The scan discovers the list's CP writes as it walks, so this path
             // cannot narrow the snapshot the way the cached one does.
             stateBeforeScan = CaptureGxVertexState();
-            scanOk = ScanDisplayListMaxIndices(list, nbytes, maxIdx, sawIdx, maxXfIdx, maxXfBytes, sawXfIdx,
+            scanOk = ScanDisplayListMaxIndices(list, nbytes, scanned.maxIdx, scanned.sawIdx, scanned.maxXfIdx,
+                                               scanned.maxXfBytes, scanned.sawXfIdx,
                                                &dlVtxFmt, &dlVtxFmtMixed, &dlHasNestedDl,
                                                &dlHasArrayStateWrites, &dlHasCpWrites, &cpWrites);
             needsFlatten = dlHasNestedDl || dlHasArrayStateWrites || dlHasCpWrites;
@@ -1402,7 +1430,7 @@ extern "C" void GX__CallDisplayList_800f3b90(uint32_t listAddr, uint32_t nbytes)
             if (applyOk) {
                 EnsureAuroraFrameActive();
                 GXMarkFrameWork();
-                GXCallDisplayList(list, nbytes);
+                GXCallDisplayListNoCp(list, nbytes);  // needsFlatten is set for any list that writes CP registers
 
                 SyncAppliedVtxStateFromHleReal();
                 return;

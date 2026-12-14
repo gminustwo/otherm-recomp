@@ -245,6 +245,9 @@ struct HleGxState {
     std::array<uint8_t, 4096> fifoBytes{};
     size_t fifoReadOffset = 0;
     size_t fifoByteCount = 0;
+    // Outside GXBegin: the bytes the command at the front of the queue needs before it can run, once its first ones
+    // told (0: not known). The game writes most commands 4 bytes at a time.
+    size_t fifoNeeded = 0;
 
     void ResetVertex();
     void InvalidateVtxLayoutHash() noexcept {

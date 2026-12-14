@@ -1,5 +1,6 @@
 #include "gx.hpp"
 #include "__gx.h"
+#include "../../gx/gx_thread.hpp"
 #include "../../gx/fifo.hpp"
 
 #include <algorithm>
@@ -570,7 +571,7 @@ void GXEnd() {
     sWriteAttrComps = 0;
   }
   if (!aurora::gx::fifo::in_display_list()) {
-    aurora::gx::fifo::drain();
+    aurora::gx::fifo::submit();
   }
 }
 
