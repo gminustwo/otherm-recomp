@@ -2,6 +2,7 @@
 
 #include "runtime_config.h"
 #include "runtime_log.h"
+#include "rvz_image.h"
 #if defined(__ANDROID__)
 #include "android_bridge.h"
 #endif
@@ -68,11 +69,12 @@ void SaveDvdRoot(const fs::path& root) {
 }
 
 #if defined(__ANDROID__)
-// The app carries no console key, so the game comes already extracted, by Dolphin on a PC.
+// The app reads an .rvz itself (rvz_image.cpp) and carries no console key, so other images need a PC.
 std::string AndroidSetUpText() {
-    return "Not set up yet. On a PC, extract the game with Dolphin (dolphin-emu.org; right-click the game > "
-           "Properties > Filesystem > right-click the disc > Extract Entire Disc), then copy its DATA folder over USB "
-           "to Android/data/io.github.gminustwo.otherm/files/Disc/DATA on this device and start the app again.";
+    return "Pick your disc image as an .rvz, Dolphin's format (in Dolphin on a PC: right-click the game > Convert "
+           "File > RVZ). Or extract the game with Dolphin on a PC (right-click the game > Properties > Filesystem > "
+           "right-click the disc > Extract Entire Disc) and copy its DATA folder over USB to "
+           "Android/data/io.github.gminustwo.otherm/files/Disc/DATA on this device, then start the app again.";
 }
 #endif
 
@@ -82,11 +84,12 @@ std::string GigabytesText(uintmax_t bytes) {
     return text;
 }
 
-// ---- the player's own Dolphin: its DolphinTool reads the disc image ----
+// ---- the player's own Dolphin: its DolphinTool reads the other disc images ----
 //
-// The port carries no console key, so it can't open a Wii disc image itself (its partitions are encrypted). Setup has
-// the player's own Dolphin do it: `DolphinTool header` names the game and its revision, `DolphinTool extract -g`
-// unpacks the game partition. Without DolphinTool, a folder Dolphin's "Extract Entire Disc" made works as before.
+// The port carries no console key. An .rvz keeps the game's data decrypted, so the port reads it itself
+// (rvz_image.cpp); other Wii disc images (.iso, .wbfs, .ciso, .gcz, .wia) are encrypted, and the player's own Dolphin
+// reads them: `DolphinTool header` names the game and its revision, `DolphinTool extract -g` unpacks the game
+// partition. Without DolphinTool, a folder Dolphin's "Extract Entire Disc" made works as before.
 
 struct ImageInfo {
     std::string id, title;
@@ -176,9 +179,10 @@ std::optional<DolphinTool> FindDolphinTool() {
 }
 
 std::string NoDolphinToolText() {
-    return "Setting up from a disc image uses Dolphin's DolphinTool, which wasn't found. Install Dolphin from "
-           "dolphin-emu.org and pick its folder here (the one with " + std::string(kDolphinToolName) +
-           "), or extract the game in Dolphin (right-click the game > Properties > Filesystem > right-click the disc > "
+    return "Setting up from this kind of disc image uses Dolphin's DolphinTool, which wasn't found. Install Dolphin "
+           "from dolphin-emu.org and pick its folder here (the one with " + std::string(kDolphinToolName) +
+           "). Or, in Dolphin, convert the image to .rvz (right-click the game > Convert File), which the port reads "
+           "itself, or extract the game (right-click the game > Properties > Filesystem > right-click the disc > "
            "Extract Entire Disc) and pick that folder.";
 }
 
@@ -342,8 +346,10 @@ std::string SetUpFrom(const std::string& name, const std::string& from,
     if (!probe(info, error)) return name + ": " + error;
     if (info.id != kGameId)
         return "That is " + info.id + " (" + info.title + "), not Metroid: Other M for the USA (R3OE01).";
-    if (info.revision != 1)
-        return "That is Metroid: Other M USA revision " + std::to_string(info.revision) + "; only revision 1 works.";
+    // Revisions 0 and 1 share main.dol and game.rel's code; game.rel's data, which the game reads from the disc as it
+    // runs, differs in one 540-byte table (NOTES.md 2026-12-16 "rev 0").
+    if (info.revision != 0 && info.revision != 1)
+        return "That is Metroid: Other M USA revision " + std::to_string(info.revision) + "; revisions 0 and 1 work.";
     const fs::path disc = GameRoot() / "Disc";
     const fs::path target = disc / "DATA";
     const fs::path staging = disc / "DATA.new";
@@ -365,9 +371,42 @@ std::string SetUpFrom(const std::string& name, const std::string& from,
     return {};
 }
 
+// An .rvz, read by the port itself.
+std::string SetUpFromRvz(const RvzImage::Source& source, const std::string& name, const std::string& from) {
+    RT_LOGF(RT_TAG_RUNTIME, "[launcher] reading the .rvz itself (its game data is stored decrypted)\n");
+    return SetUpFrom(
+        name, from,
+        [&](ImageInfo& info, std::string& error) {
+            RvzImage::Info rvz;
+            if (RvzImage::Check(source, rvz, error) != RvzImage::Kind::Readable) {
+                if (error.empty()) error = "it isn't an .rvz";
+                return false;
+            }
+            info.id = rvz.id;
+            info.title = rvz.title;
+            info.revision = rvz.revision;
+            return true;
+        },
+        [&](const fs::path& staging, std::string& error) {
+            error = RvzImage::Extract(source, staging, [](uint64_t done, uint64_t total) {
+                if (total > 0) g_fraction = float(double(done) / double(total));
+            });
+            return error.empty();
+        });
+}
+
 std::string SetUpFromImage(const fs::path& image) {
+    const RvzImage::Source source{image};
+    RvzImage::Info rvz;
+    std::string why;
+    const RvzImage::Kind kind = RvzImage::Check(source, rvz, why);
+    if (kind == RvzImage::Kind::Readable)
+        return SetUpFromRvz(source, RuntimeConfigFile::PathToUtf8(image.filename()), RuntimeConfigFile::PathToUtf8(image));
+    if (kind == RvzImage::Kind::Unsupported)
+        RT_LOGF(RT_TAG_RUNTIME, "[launcher] %s is %s: through DolphinTool\n",
+                RuntimeConfigFile::PathToUtf8(image.filename()).c_str(), why.c_str());
     const std::optional<DolphinTool> tool = FindDolphinTool();
-    if (!tool) return NoDolphinToolText();
+    if (!tool) return kind == RvzImage::Kind::Unsupported ? "That image is " + why + ". " + NoDolphinToolText() : NoDolphinToolText();
     RT_LOGF(RT_TAG_RUNTIME, "[launcher] reading the disc image with %s\n", tool->shown.c_str());
     return SetUpFrom(
         RuntimeConfigFile::PathToUtf8(image.filename()), RuntimeConfigFile::PathToUtf8(image),
@@ -475,9 +514,9 @@ std::string Describe() {
 #if defined(__ANDROID__)
     return AndroidSetUpText();
 #else
-    return "Not set up yet: choose the folder that holds your disc image (USA, R3OE01, revision 1: .rvz, .iso, .wia, "
-           ".gcz, .ciso or .wbfs); Dolphin's DolphinTool reads it, once. Or a folder Dolphin's Extract Entire Disc "
-           "made.";
+    return "Not set up yet: choose the folder that holds your disc image (USA, R3OE01, revision 0 or 1). An .rvz is "
+           "read directly; an .iso, .wia, .gcz, .ciso or .wbfs through Dolphin's DolphinTool, once. Or a folder "
+           "Dolphin's Extract Entire Disc made.";
 #endif
 }
 
@@ -487,6 +526,12 @@ bool IsImage(const fs::path& p) {
 }
 
 bool HasDolphinTool() { return FindDolphinTool().has_value(); }
+
+bool ReadsItself(const fs::path& image) {
+    RvzImage::Info info;
+    std::string why;
+    return RvzImage::Check(RvzImage::Source{image}, info, why) == RvzImage::Kind::Readable;
+}
 
 FolderContents Scan(const fs::path& folder) {
     FolderContents out;
@@ -499,7 +544,10 @@ FolderContents Scan(const fs::path& folder) {
         if (it->is_regular_file(entryEc) && IsImage(it->path())) images.emplace_back(it->file_size(entryEc), it->path());
     }
     std::sort(images.begin(), images.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-    for (auto& [size, path] : images) out.images.push_back(std::move(path));
+    for (auto& [size, path] : images) {
+        out.readsItself.push_back(ReadsItself(path));
+        out.images.push_back(std::move(path));
+    }
     return out;
 }
 
@@ -539,16 +587,41 @@ void StartSetUp(const fs::path& source) {
 }
 
 #if defined(__ANDROID__)
-void StartSetUpFromDocument(const std::string&, const std::string& name) {
+void StartSetUpFromDocument(const std::string& uri, const std::string& name) {
+    const std::string shown = name.empty() ? std::string("the picked file") : name;
     {
         std::lock_guard lock(g_mutex);
         if (g_status.running) return;
         g_status = SetUpStatus{};
-        g_status.source = name.empty() ? std::string("the picked file") : name;
+        g_status.running = true;
+        g_status.source = shown;
+        g_finishedRoot.clear();
+        g_staging.clear();
+        g_fraction = -1.0f;
+        g_expectedBytes = 0;
         g_started = Clock::now();
+        g_nextMeasure = g_started;
     }
-    // The app carries no console key, so it can't open a Wii disc image (its partitions are encrypted).
-    Finish(false, AndroidSetUpText(), {});
+    // Opened here, on the start screen's thread (Java's), and read on the worker. Only an .rvz: the app carries no
+    // console key for the other (encrypted) formats.
+    const int fd = AndroidBridge::OpenDocument(uri);
+    if (fd < 0) {
+        Finish(false, shown + " could not be opened.", {});
+        return;
+    }
+    RvzImage::Info info;
+    std::string why;
+    if (RvzImage::Check(RvzImage::Source{{}, fd}, info, why) != RvzImage::Kind::Readable) {
+        close(fd);
+        Finish(false, shown + (why.empty() ? std::string(" isn't an .rvz") : " is " + why) + ". " + AndroidSetUpText(), {});
+        return;
+    }
+    std::thread([fd, shown] {
+        const std::string problem = SetUpFromRvz(RvzImage::Source{{}, fd}, shown, "the picked file " + shown);
+        close(fd);
+        if (problem.empty()) Finish(true, "Set up from " + shown + ". You can delete the image now.", GameRoot() / "Disc" / "DATA");
+        else Finish(false, problem, {});
+    }).detach();
 }
 #endif
 

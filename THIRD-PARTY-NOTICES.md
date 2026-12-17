@@ -72,6 +72,15 @@ The runtime's Riivolution patch handling is a port of Dolphin's
 (both marked `SPDX-License-Identifier: GPL-2.0-or-later`).
 Source: <https://github.com/dolphin-emu/dolphin>
 
+### Dolphin Emulator RVZ reading - GPL-2.0-or-later
+
+Copyright (c) 2018, 2020 Dolphin Emulator Project.
+The start screen's set-up reads Dolphin's RVZ disc images following Dolphin's `docs/WiaAndRvz.md` and its reader,
+`Source/Core/DiscIO/WIABlob.cpp` and `WIACompression.cpp` (GPL-2.0-or-later), with the padding generator of
+`Source/Core/DiscIO/LaggedFibonacciGenerator.cpp` (CC0-1.0), in `runtime/src/rvz_image.cpp` (marked
+`SPDX-License-Identifier: GPL-2.0-or-later`).
+Source: <https://github.com/dolphin-emu/dolphin>
+
 ### pugixml - MIT
 
 Copyright (c) 2006-2025 Arseny Kapoulkine.

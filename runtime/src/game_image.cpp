@@ -28,7 +28,7 @@
 
 namespace {
 
-// project/recomp.yml inputs.dol.sha256: Metroid: Other M, USA (R3OE01), revision 1.
+// project/recomp.yml inputs.dol.sha256: Metroid: Other M, USA (R3OE01), revision 1; revision 0's is the same.
 constexpr char kMainDolSha256[] = "8aa8be89f491ddc70ba52efb42171140184c0ad25fe056b0e08e8eaa67841a22";
 constexpr int kTextSections = 7, kDataSections = 11, kSections = kTextSections + kDataSections;
 
@@ -61,7 +61,7 @@ bool Load() {
     const std::vector<uint8_t> dol((std::istreambuf_iterator<char>(in)), {});
     const std::string sha = Sha256Hex(dol);
     if (sha != kMainDolSha256) {
-        g_problem = "sys/main.dol is not the USA game's revision 1 (SHA-256 " + sha + ")";
+        g_problem = "sys/main.dol is not the USA game's (revision 0 or 1; SHA-256 " + sha + ")";
         return false;
     }
     if (dol.size() < 0x100) {
