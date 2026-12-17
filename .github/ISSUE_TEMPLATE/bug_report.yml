@@ -83,7 +83,7 @@ body:
     attributes:
       label: Before you send it
       options:
-        - label: I'm playing my own disc image of the USA release (R3OE01, revision 1)
+        - label: I'm playing my own disc image of the USA release (R3OE01, revision 0 or 1)
           required: true
         - label: The log I attached is from the play session where the problem happened, not from a later start of the game (I checked its folder's date and time)
           required: true
