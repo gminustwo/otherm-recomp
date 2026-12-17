@@ -348,6 +348,7 @@ uint32_t FilterHomeChord(uint32_t buttons, uint32_t swallowed) {
 }
 
 int StyleFor(SDL_Gamepad* gamepad) {
+    if (const int32_t chosen = RuntimeConfigFile::ButtonPrompts(); chosen >= 0) return chosen;  // Options > Controls
     if (gamepad == nullptr) return 0;  // the scripted pad
     switch (SDL_GetGamepadType(gamepad)) {
     case SDL_GAMEPAD_TYPE_PS3:

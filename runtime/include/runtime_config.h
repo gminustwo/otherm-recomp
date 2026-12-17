@@ -121,6 +121,7 @@ struct RuntimeUserConfig {
     std::optional<bool> fasterMenus;          // [game] faster_menus: menus, saves and loads run faster
     std::optional<bool> saveAnywhere;         // [game] save_anywhere: Options > Game has "Save game"
     std::optional<bool> checkUpdates;         // [game] check_updates: look for a new release at start
+    int32_t buttonPrompts = -1;               // [controller] button_prompts: auto (-1), xbox, playstation, nintendo
     std::optional<bool> showLauncher;         // [game] show_launcher: the start screen before the game boots
     std::optional<bool> fullCpuSpeed;         // [game] full_cpu_speed: SteamOS's CPU policy "performance" while the game runs
     std::optional<bool> skipStartupScreens;   // [game] skip_startup_screens (hle/otherm_startup.cpp)
@@ -532,6 +533,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.fasterMenus = FindConfigValue<bool>(document, "game", "faster_menus");
     config.saveAnywhere = FindConfigValue<bool>(document, "game", "save_anywhere");
     config.checkUpdates = FindConfigValue<bool>(document, "game", "check_updates");
+    if (auto value = FindConfigValue<std::string>(document, "controller", "button_prompts")) {
+        config.buttonPrompts = *value == "xbox" ? 0 : *value == "playstation" ? 1 : *value == "nintendo" ? 2 : -1;
+    }
     config.showLauncher = FindConfigValue<bool>(document, "game", "show_launcher");
     config.fullCpuSpeed = FindConfigValue<bool>(document, "game", "full_cpu_speed");
     config.skipStartupScreens = FindConfigValue<bool>(document, "game", "skip_startup_screens");
@@ -1145,6 +1149,17 @@ inline bool SetFastForwardToggle(bool value) {
 
 inline bool CheckUpdates(bool fallback = true) {
     return Get().checkUpdates.value_or(fallback);
+}
+
+// The controller's on-screen button prompts: -1 follows the controller (Automatic), else 0 Xbox, 1 PlayStation,
+// 2 Nintendo whatever the controller says it is (Discussion #54: a handheld whose built-in pad reports as Xbox).
+inline int32_t ButtonPrompts() { return Get().buttonPrompts; }
+
+inline bool SetButtonPrompts(int32_t style) {
+    static constexpr const char* kNames[] = {"auto", "xbox", "playstation", "nintendo"};
+    style = style < -1 || style > 2 ? -1 : style;
+    Mutable().buttonPrompts = style;
+    return WriteSetting("controller", "button_prompts", FormatString(kNames[style + 1]));
 }
 
 inline bool SetCheckUpdates(bool value) {
