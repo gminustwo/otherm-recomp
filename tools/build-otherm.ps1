@@ -181,22 +181,8 @@ foreach ($d in 'wii_bootstrap', 'startup') {
         Copy-Item -LiteralPath (Join-Path $build $d) -Destination (Join-Path $play $d) -Recurse -Force
     }
 }
-# nodtool (github.com/encounter/nod, MIT / Apache-2.0): the start screen sets the game up from .rvz / .wia / .gcz
-# images with it (game_folder.cpp). A pinned version, fetched once into toolchain\.
-$nodVersion = 'v2.0.0-alpha.10'
-$nodSha256 = '1e150e33b88157527f96caea89ad12267aed8b117180c9ebaa89ebe89c1d948d'
-$nodExe = Join-Path $toolchain "nodtool-$nodVersion.exe"
-if (-not (Test-Path -LiteralPath $nodExe)) {
-    Set-Status "nodtool: downloading $nodVersion"
-    & curl.exe -fsSL -o "$nodExe.tmp" "https://github.com/encounter/nod/releases/download/$nodVersion/nodtool-windows-x86_64.exe"
-    if ($LASTEXITCODE -eq 0 -and (Get-FileHash -Algorithm SHA256 -LiteralPath "$nodExe.tmp").Hash -ieq $nodSha256) {
-        Move-Item -LiteralPath "$nodExe.tmp" -Destination $nodExe -Force
-    } else {
-        Remove-Item -LiteralPath "$nodExe.tmp" -ErrorAction SilentlyContinue
-        Set-Status 'nodtool: download failed or did not match its pinned hash; .rvz images need converting to .iso'
-    }
-}
-if (Test-Path -LiteralPath $nodExe) { Copy-Item -LiteralPath $nodExe -Destination (Join-Path $play 'nodtool.exe') -Force }
+# Disc images are read by the player's own Dolphin (DolphinTool, game_folder.cpp): the port carries no console key and
+# no tool that holds one.
 if (-not (Test-Path -LiteralPath (Join-Path $play 'Metroid.ini'))) {   # never overwrite the player's own edits
     Copy-Item -LiteralPath (Join-Path $root 'project\controls\Metroid.ini') -Destination (Join-Path $play 'Metroid.ini')
 }

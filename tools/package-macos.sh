@@ -9,7 +9,7 @@
 # Contents/Frameworks. The player's files (UserData's, Metroid.ini, and the Disc/DATA the start screen sets up from
 # their disc image) go to ~/Library/Application Support/OtherMRecompiled, never into the app.
 # Ad-hoc signed (not notarized): the first start needs System Settings > Privacy & Security > Open Anyway.
-# Downloads (once, into ~/otherm-macos): nodtool (github.com/encounter/nod, MIT / Apache-2.0; reads .rvz/.wia/.gcz).
+# Disc images are read by the player's own Dolphin (game_folder.cpp): nothing is downloaded.
 # Written for the bash 3.2 macOS ships.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -27,16 +27,6 @@ done
 exe=$build/MetroidOtherM
 [[ -x $exe ]] || { echo "no $exe: run tools/build-macos.sh first" >&2; exit 1; }
 
-nod_version=v2.0.0-alpha.10   # the same pin as tools/build-otherm.ps1 and package-linux.sh
-nodtool=$work/nodtool-macos-arm64-$nod_version
-if [[ ! -x $nodtool ]]; then
-    curl -fL -o "$nodtool.tmp" "https://github.com/encounter/nod/releases/download/$nod_version/nodtool-macos-arm64"
-    curl -fL -o "$work/nod-LICENSE-MIT" "https://raw.githubusercontent.com/encounter/nod/$nod_version/LICENSE-MIT"
-    curl -fL -o "$work/nod-LICENSE-APACHE" "https://raw.githubusercontent.com/encounter/nod/$nod_version/LICENSE-APACHE"
-    echo "e23ca466999b720c55e6d29c9683fce8cc74451ba64ead2e543d50129f24528a  $nodtool.tmp" | shasum -a 256 -c --quiet ||
-        { rm -f "$nodtool.tmp"; echo "nodtool did not match its pinned hash" >&2; exit 1; }
-    chmod 755 "$nodtool.tmp" && mv "$nodtool.tmp" "$nodtool"
-fi
 
 name="Other M Recompiled"
 app=$work/$name.app
@@ -93,7 +83,6 @@ for f in dsp_coef.bin initial_pipeline_cache.db cacert.pem; do
     [[ -f $build/$f ]] && cp "$build/$f" "$res/"
 done
 cp -R "$build/wii_bootstrap" "$build/startup" "$res/"
-cp "$nodtool" "$res/nodtool"
 echo "$version" > "$res/version.txt"   # the updater compares this with the latest release's tag
 commit=$(git -C "$root" rev-parse --short HEAD)
 dirty=$(git -C "$root" status --porcelain --untracked-files=no | grep -q . && echo "+changes" || true)
@@ -141,7 +130,7 @@ cat > "$contents/Info.plist" <<EOF
 EOF
 plutil -lint "$contents/Info.plist" >/dev/null
 
-# Licenses: the port (GPLv3), the components in the program, the dependency trees, Dawn, nodtool.
+# Licenses: the port (GPLv3), the components in the program, the dependency trees, Dawn.
 lic=$res/licenses
 cp "$root/LICENSE" "$res/LICENSE.txt"
 cp "$root/THIRD-PARTY-NOTICES.md" "$lic/"
@@ -156,11 +145,9 @@ done
 [[ -f $work/dawn-LICENSE ]] || curl -fL -o "$work/dawn-LICENSE" https://raw.githubusercontent.com/google/dawn/main/LICENSE
 cp "$work/dawn-LICENSE" "$lic/dawn-LICENSE.txt"
 [[ -f $build/_deps/otherm_mbedtls_upstream-src/LICENSE ]] && cp "$build/_deps/otherm_mbedtls_upstream-src/LICENSE" "$lic/mbedtls-LICENSE.txt"
-cp "$work/nod-LICENSE-MIT" "$lic/nodtool-LICENSE-MIT.txt"
-cp "$work/nod-LICENSE-APACHE" "$lic/nodtool-LICENSE-APACHE.txt"
 
 find "$app" -type f -exec chmod 644 {} +
-chmod 755 "$contents/MacOS/MetroidOtherM" "$res/nodtool"
+chmod 755 "$contents/MacOS/MetroidOtherM"
 # Guard: no disc data in the download.
 if find "$app" \( -type d \( -name Disc -o -name DATA -o -name sys -o -name files \) \) -o \
         \( -type f \( -iname '*.rvz' -o -iname '*.iso' -o -iname '*.wbfs' -o -iname '*.dol' -o -iname '*.rel' \) \) | grep -q .; then

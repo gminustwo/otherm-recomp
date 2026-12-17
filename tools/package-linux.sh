@@ -6,7 +6,7 @@
 # the port's own files, never the disc's: the player's disc image goes next to the AppImage and the first start sets it
 # up into Disc/DATA there; UserData (saves, settings, logs) and Metroid.ini live beside it too.
 # Needs mksquashfs, patchelf, objcopy and curl. Downloads (once, into ~/otherm-linux): the AppImage runtime
-# (github.com/AppImage/type2-runtime) and nodtool (github.com/encounter/nod, MIT / Apache-2.0; reads .rvz/.wia/.gcz).
+# (github.com/AppImage/type2-runtime). Disc images are read by the player's own Dolphin (game_folder.cpp).
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 work=$HOME/otherm-linux
@@ -25,16 +25,6 @@ done
 exe=$build/MetroidOtherM
 [[ -x $exe ]] || { echo "no $exe: run tools/build-linux.sh first" >&2; exit 1; }
 
-nod_version=v2.0.0-alpha.10   # the same pin as tools/build-otherm.ps1
-nodtool=$work/nodtool-$nod_version
-if [[ ! -x $nodtool ]]; then
-    curl -fL -o "$nodtool.tmp" "https://github.com/encounter/nod/releases/download/$nod_version/nodtool-linux-x86_64"
-    curl -fL -o "$work/nod-LICENSE-MIT" "https://raw.githubusercontent.com/encounter/nod/$nod_version/LICENSE-MIT"
-    curl -fL -o "$work/nod-LICENSE-APACHE" "https://raw.githubusercontent.com/encounter/nod/$nod_version/LICENSE-APACHE"
-    echo "f853b83268b9542faf0d28815bc3a23c090ae28ebf397e46f99cbb08122c8307  $nodtool.tmp" | sha256sum -c --quiet ||
-        { rm -f "$nodtool.tmp"; echo "nodtool did not match its pinned hash" >&2; exit 1; }
-    chmod 755 "$nodtool.tmp" && mv "$nodtool.tmp" "$nodtool"
-fi
 if [[ -z $runtime ]]; then
     runtime=$work/runtime-x86_64
     [[ -f $runtime ]] || curl -fL -o "$runtime" https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
@@ -73,14 +63,13 @@ for f in dsp_coef.bin initial_pipeline_cache.db cacert.pem; do
     [[ -f $build/$f ]] && cp "$build/$f" "$app/usr/bin/"
 done
 cp -r "$build/wii_bootstrap" "$build/startup" "$app/usr/bin/"
-cp "$nodtool" "$app/usr/bin/nodtool"
 echo "$version" > "$app/usr/bin/version.txt"   # the updater compares this with the latest release's tag
 commit=$(git -C "$root" rev-parse --short HEAD)
 dirty=$(git -C "$root" -c core.autocrlf=true -c core.filemode=false status --porcelain --untracked-files=no | grep -q . && echo "+changes" || true)
 printf '{\n  "SetupVersion": "Other M Recompiled %s (%s%s, built %s, Linux x86_64 AppImage)"\n}\n' \
     "$version" "$commit" "$dirty" "$(date -u +%Y-%m-%d)" > "$app/usr/bin/build-fingerprint.json"
 
-# Licenses: the port (GPLv3), the components in the program, the dependency trees, Dawn, nodtool.
+# Licenses: the port (GPLv3), the components in the program, the dependency trees, Dawn.
 lic=$app/usr/share/otherm-recomp/licenses
 cp "$root/LICENSE" "$app/usr/share/otherm-recomp/LICENSE.txt"
 cp "$root/THIRD-PARTY-NOTICES.md" "$lic/"
@@ -100,13 +89,12 @@ for f in /usr/share/doc/libpng16-16*/copyright /usr/share/doc/libfreetype6/copyr
          /usr/share/doc/libbrotli1/copyright; do
     [[ -f $f ]] && cp "$f" "$lic/system-$(basename "$(dirname "$f")")-copyright.txt"
 done
-cp "$work/nod-LICENSE-MIT" "$lic/nodtool-LICENSE-MIT.txt"
-cp "$work/nod-LICENSE-APACHE" "$lic/nodtool-LICENSE-APACHE.txt"
 
 cat > "$app/AppRun" <<'EOF'
 #!/bin/sh
 # Other M Recompiled. Put your own Metroid: Other M disc image (USA, R3OE01, revision 1: .rvz, .iso, .wia, .gcz,
-# .ciso or .wbfs) next to this AppImage: the first start sets the game up from it into Disc/DATA there.
+# .ciso or .wbfs) next to this AppImage: the first start sets the game up from it into Disc/DATA there, with your own
+# Dolphin reading the image (the port carries no console key), or pick a folder Dolphin's Extract Entire Disc made.
 # Saves, settings and logs go to UserData/ beside the AppImage.
 HERE="$(dirname "$(readlink -f "$0")")"
 exec "$HERE/usr/bin/MetroidOtherM" "$@"
@@ -132,7 +120,7 @@ cp "$root/recomplauncher.json" "$app/recomplauncher.json"   # RecompLauncher rea
 
 # Files copied off /mnt come out executable: only the programs should be.
 find "$app" -type f -exec chmod 644 {} +
-chmod 755 "$app/AppRun" "$app/usr/bin/MetroidOtherM" "$app/usr/bin/nodtool"
+chmod 755 "$app/AppRun" "$app/usr/bin/MetroidOtherM"
 # Guard: no disc data in the download.
 if find "$app" \( -type d \( -name Disc -o -name DATA -o -name sys -o -name files \) \) -o \
         \( -type f \( -iname '*.rvz' -o -iname '*.iso' -o -iname '*.wbfs' -o -iname '*.dol' -o -iname '*.rel' \) \) | grep -q .; then

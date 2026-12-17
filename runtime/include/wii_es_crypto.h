@@ -47,26 +47,17 @@ constexpr uint32_t kCaId = 1;
 constexpr uint32_t kMsId = 2;
 constexpr uint32_t kNgKeyId = 0x6AAB8C59;
 
-constexpr std::array<uint8_t, 30> kDefaultPrivateKey{{
-    0x00, 0xAB, 0xEE, 0xC1, 0xDD, 0xB4, 0xA6, 0x16, 0x6B, 0x70, 0xFD, 0x7E, 0x56, 0x67, 0x70,
-    0x57, 0x55, 0x27, 0x38, 0xA3, 0x26, 0xC5, 0x46, 0x16, 0xF7, 0x62, 0xC9, 0xED, 0x73, 0xF2,
-}};
-
-constexpr EcSignature kDefaultSignature{{
-    0x00, 0xD8, 0x81, 0x63, 0xB2, 0x00, 0x6B, 0x0B, 0x54, 0x82, 0x88, 0x63, 0x81, 0x1C, 0x00,
-    0x71, 0x12, 0xED, 0xB7, 0xFD, 0x21, 0xAB, 0x0E, 0x50, 0x0E, 0x1F, 0xBF, 0x78, 0xAD, 0x37,
-    0x00, 0x71, 0x8D, 0x82, 0x41, 0xEE, 0x45, 0x11, 0xC7, 0x3B, 0xAC, 0x08, 0xB6, 0x83, 0xDC,
-    0x05, 0xB8, 0xA8, 0x90, 0x1F, 0xA8, 0x2A, 0x0E, 0x4E, 0x76, 0xEF, 0x44, 0x72, 0x99, 0xF8,
-}};
-
+// The port carries no console key: without the player's own keys.bin (their Wii's, in the NAND) the device has no
+// private key and its certificate no signature; the device ID stays (Dolphin's default one), which is only a number.
+// Other M doesn't check what ES signs.
 struct Identity {
     uint32_t deviceId = kDeviceId;
     uint32_t caId = kCaId;
     uint32_t msId = kMsId;
     uint32_t ngKeyId = kNgKeyId;
-    std::array<uint8_t, 30> privateKey = kDefaultPrivateKey;
-    EcSignature signature = kDefaultSignature;
-    bool fromNand = false;
+    std::array<uint8_t, 30> privateKey{};  // zero: none (no keys.bin)
+    EcSignature signature{};
+    bool fromNand = false;                   // the player's own keys.bin: privateKey and signature are real
 };
 
 inline std::optional<Identity> LoadIdentityFromKeysBin(const std::filesystem::path& path) {
@@ -205,6 +196,15 @@ inline EccCert MakeBlankEccCert(const std::string& issuer, const std::string& na
 inline EccCert GetDeviceCertificate(const Identity& identity = CurrentIdentity()) {
     const std::string issuer = "Root-CA" + Hex8(identity.caId) + "-MS" + Hex8(identity.msId);
     const std::string name = "NG" + Hex8(identity.deviceId);
+    if (!identity.fromNand) {  // no key: the certificate's fields, with a blank public key and signature
+        EccCert cert{};
+        BigEndian::Write32(cert.data() + 0x00, 0x00010002u);
+        WriteString(cert.data() + 0x80, 0x40, issuer);
+        BigEndian::Write32(cert.data() + 0xC0, 2);
+        WriteString(cert.data() + 0xC4, 0x40, name);
+        BigEndian::Write32(cert.data() + 0x104, identity.ngKeyId);
+        return cert;
+    }
     EccCert cert = MakeBlankEccCert(issuer, name, identity.privateKey.data(), identity.ngKeyId);
     std::copy(identity.signature.begin(), identity.signature.end(), cert.begin() + 0x04);
     return cert;
@@ -221,8 +221,10 @@ inline void Sign(uint64_t titleId, const uint8_t* data, size_t dataSize,
     const std::string name = "AP" + Hex16(titleId);
     apCertOut = MakeBlankEccCert(signer, name, apPrivate.data(), 0);
 
-    const EcSignature apCertSig = SignMessage(
-        identity.privateKey.data(), apCertOut.data() + 0x80, apCertOut.size() - 0x80);
+    // Without the player's keys.bin the AP certificate stays unsigned (no device key to sign it with).
+    const EcSignature apCertSig = identity.fromNand ? SignMessage(identity.privateKey.data(), apCertOut.data() + 0x80,
+                                                                  apCertOut.size() - 0x80)
+                                                    : EcSignature{};
     std::copy(apCertSig.begin(), apCertSig.end(), apCertOut.begin() + 0x04);
 
     sigOut = SignMessage(apPrivate.data(), data, dataSize);

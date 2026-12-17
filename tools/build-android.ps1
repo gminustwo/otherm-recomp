@@ -5,11 +5,9 @@
 #   powershell -ExecutionPolicy Bypass -File tools\build-android.ps1 [-Version v1.0.0] [-Jobs N] [-Configure]
 #       [-SkipNative] [-Env "NAME=value;..."] [-Out <apk>] [-Keystore <jks>]
 # Needs: the Android SDK (ANDROID_HOME, else %LOCALAPPDATA%\Android\Sdk) with an NDK (r27 or newer), build-tools and
-# platforms;android-35; a JDK 17+ (JAVA_HOME, else Android Studio's); Rust (rustup: the script adds its
-# aarch64-linux-android target); Python 3; the portable CMake and Ninja in toolchain\ (tools\fetch-tools.ps1).
-# nod (github.com/encounter/nod, MIT / Apache-2.0) reads the player's disc image inside the app, every format, through
-# the file the system's picker hands over (an app can't open shared storage by path): a pinned release, built once into
-# toolchain\android\.
+# platforms;android-35; a JDK 17+ (JAVA_HOME, else Android Studio's); Python 3; the portable CMake and Ninja in
+# toolchain\ (tools\fetch-tools.ps1). The app reads no disc image (it carries no console key): the player copies the
+# game's files, extracted by Dolphin on a PC, into its folder.
 # Signing: -Keystore, its password in <keystore without .jks>.password.txt; by default
 # %USERPROFILE%\.android\otherm-release.jks, created on first use. Keep both files: Android installs an update only
 # when it is signed with the same key.
@@ -111,64 +109,6 @@ $sdkMap = ConvertTo-CMakePath $sdk
 $rootMap = ConvertTo-CMakePath $root
 $prefixMaps = "-ffile-prefix-map=$sdkMap=/android-sdk -ffile-prefix-map=$rootMap=/otherm"
 
-# --- nod's C library (libnod.so) -----------------------------------------------------------------------------------
-# Its own shared library: Rust exports only the nod_* functions, so the compression code inside (zstd, lzma, bzip2)
-# never meets the runtime's own zstd. Android's libz.so is a system library.
-$nodVersion = 'v2.0.0-alpha.12'
-$nodDir = Join-Path $toolchain "android\libnod-$nodVersion"
-if (-not (Test-Path -LiteralPath (Join-Path $nodDir 'lib\libnod.so'))) {
-    $cargo = Get-Command cargo -ErrorAction SilentlyContinue
-    $rustup = Get-Command rustup -ErrorAction SilentlyContinue
-    if (-not $cargo -or -not $rustup) { throw 'Rust (cargo, rustup) not found: https://rustup.rs' }
-    Invoke-Step 'rust-target' $rustup.Source @('target', 'add', 'aarch64-linux-android')
-    $archive = Get-Download "https://github.com/encounter/nod/archive/refs/tags/$nodVersion.tar.gz" "nod-$nodVersion.tar.gz" `
-        'e696c90d37cbf9f1daf9edafca021c2a4006a9b9d7261af6f573f602522aa5cc'
-    $nodSrcRoot = Join-Path $toolchain 'android\nod-src'
-    if (Test-Path -LiteralPath $nodSrcRoot) { Remove-Item -LiteralPath $nodSrcRoot -Recurse -Force }
-    [IO.Directory]::CreateDirectory($nodSrcRoot) | Out-Null
-    & tar.exe -xzf $archive -C $nodSrcRoot
-    if ($LASTEXITCODE -ne 0) { throw "could not unpack $archive" }
-    $nodSrc = (Get-ChildItem -LiteralPath $nodSrcRoot -Directory | Select-Object -First 1).FullName
-    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-    $clang = Join-Path $ndkBin "aarch64-linux-android$minSdk-clang.cmd"
-    $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = $clang
-    $env:CC_aarch64_linux_android = $clang
-    $env:AR_aarch64_linux_android = Join-Path $ndkBin 'llvm-ar.exe'
-    $env:CFLAGS_aarch64_linux_android = "-ffile-prefix-map=$(ConvertTo-CMakePath $cargoHome)=/cargo -ffile-prefix-map=$(ConvertTo-CMakePath $nodSrc)=/nod"
-    # (a soname, so libmain.so asks for "libnod.so" and not the path it was linked from)
-    $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libnod.so " +
-        "--remap-path-prefix=$cargoHome=/cargo --remap-path-prefix=$nodSrc=/nod"
-    $env:CARGO_TARGET_DIR = Join-Path $toolchain 'android\nod-target'
-    Invoke-Step 'libnod' $cargo.Source @('build', '--release', '--locked', '--target', 'aarch64-linux-android', '-p', 'nod-ffi',
-        '--no-default-features', '--features', 'compress-bzip2-static compress-lzma-static compress-zlib-static compress-zstd-static threading') $nodSrc
-    foreach ($d in 'lib', 'include', 'licenses') { [IO.Directory]::CreateDirectory((Join-Path $nodDir $d)) | Out-Null }
-    Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'aarch64-linux-android\release\libnod.so') -Destination (Join-Path $nodDir 'lib\libnod.so') -Force
-    Copy-Item -LiteralPath (Join-Path $nodSrc 'nod-ffi\include\nod.h') -Destination (Join-Path $nodDir 'include\nod.h') -Force
-    # The licenses of what libnod.so holds: nod, and the C libraries its crates compile in (bzip2, xz's liblzma, zstd),
-    # at the versions Cargo.lock pins.
-    $licenses = Join-Path $nodDir 'licenses'
-    foreach ($license in 'LICENSE-MIT', 'LICENSE-APACHE') {
-        Copy-Item -LiteralPath (Join-Path $nodSrc $license) -Destination (Join-Path $licenses "nod-$license.txt") -Force
-    }
-    $lock = Get-Content -Raw -LiteralPath (Join-Path $nodSrc 'Cargo.lock')
-    foreach ($entry in @(@('bzip2-sys', 'bzip2-*\LICENSE', 'bzip2-LICENSE.txt'),
-                         @('liblzma-sys', 'xz\COPYING', 'xz-COPYING.txt'),
-                         @('liblzma-sys', 'xz\COPYING.0BSD', 'xz-COPYING.0BSD.txt'),
-                         @('zstd-sys', 'zstd\LICENSE', 'zstd-LICENSE.txt'))) {
-        $crate, $file, $name = $entry
-        if ($lock -notmatch "name = `"$crate`"\r?\nversion = `"([^`"]+)`"") { throw "Cargo.lock has no $crate" }
-        $crateDir = Get-Item -Path (Join-Path $cargoHome "registry\src\*\$crate-$($Matches[1])") | Select-Object -First 1
-        if (-not $crateDir) { throw "no $crate $($Matches[1]) in $cargoHome\registry" }
-        $source = Get-ChildItem -Path (Join-Path $crateDir.FullName $file) -File | Select-Object -First 1
-        if (-not $source) { throw "no $file in $($crateDir.FullName)" }
-        Copy-Item -LiteralPath $source.FullName -Destination (Join-Path $licenses $name) -Force
-    }
-    foreach ($name in 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER', 'CC_aarch64_linux_android', 'AR_aarch64_linux_android',
-                      'CFLAGS_aarch64_linux_android', 'CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS', 'CARGO_TARGET_DIR') {
-        Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
-    }
-}
-
 # --- libmain.so ----------------------------------------------------------------------------------------------------
 if (-not $SkipNative) {
     if (-not (Test-Path -LiteralPath (Join-Path $root 'generated\build_shards\shards.cmake'))) {
@@ -186,7 +126,7 @@ if (-not $SkipNative) {
             '-DAURORA_DAWN_PROVIDER=package', '-DAURORA_SDL3_PROVIDER=vendor', '-DAURORA_SDL3_LINKAGE=static',
             '-DCMAKE_POLICY_DEFAULT_CMP0168=NEW',
             "-DCMAKE_C_FLAGS=$prefixMaps", "-DCMAKE_CXX_FLAGS=$prefixMaps", "-DCMAKE_ASM_FLAGS=$prefixMaps",
-            "-DOTHERM_TRANSLATED_COMPILE_JOBS=$Jobs", "-DOTHERM_LIBNOD_DIR=$(ConvertTo-CMakePath $nodDir)")
+            "-DOTHERM_TRANSLATED_COMPILE_JOBS=$Jobs")
         # The pinned dependency sources; Android's Dawn package is fetched by aurora (hash-pinned), and the Windows-only
         # Dawn, C++/WinRT and libusb trees stay out.
         foreach ($directory in Get-ChildItem -LiteralPath $dependencies -Directory) {
@@ -209,7 +149,6 @@ foreach ($d in 'classes', 'dex', 'lib\arm64-v8a', 'assets\runtime') { [IO.Direct
 # one to symbolize with).
 $strip = Join-Path $ndkBin 'llvm-strip.exe'
 Invoke-Step 'strip' $strip @('--strip-debug', '-o', (Join-Path $stage 'lib\arm64-v8a\libmain.so'), $so)
-Copy-Item -LiteralPath (Join-Path $nodDir 'lib\libnod.so') -Destination (Join-Path $stage 'lib\arm64-v8a\libnod.so')
 # Every library the native code needs is Android's own (a stub in the NDK's sysroot for API $minSdk) or packed beside
 # it in the APK: v1.0.1 shipped needing libpng16.so and started on no device ("dlopen failed: library libpng16.so not
 # found", GitHub #11, #28, #29).
@@ -246,7 +185,7 @@ Set-Content -LiteralPath (Join-Path $runtimeAssets 'build-fingerprint.json') -En
     '{', "  `"SetupVersion`": `"Other M Recompiled $Version ($commit$dirty, built $built, Android arm64 APK)`"", '}')
 Copy-Item -LiteralPath (Join-Path $root 'project\controls\Metroid.ini') -Destination (Join-Path $assets 'Metroid.ini')
 # Licenses (as tools\package-windows.ps1): the port (GPLv3), the components in the program, the dependency trees, Dawn,
-# Mbed TLS (the TLS of every system but Windows), and nod with what it compiles in.
+# Mbed TLS (the TLS of every system but Windows).
 $licenses = Join-Path $runtimeAssets 'licenses'
 [IO.Directory]::CreateDirectory($licenses) | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $licenses 'LICENSE.txt')
@@ -263,7 +202,6 @@ if (-not (Test-Path -LiteralPath $dawnLicense)) {
 }
 Copy-Item -LiteralPath $dawnLicense -Destination (Join-Path $licenses 'dawn-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $build '_deps\otherm_mbedtls_upstream-src\LICENSE') -Destination (Join-Path $licenses 'mbedtls-LICENSE.txt')
-Get-ChildItem -LiteralPath (Join-Path $nodDir 'licenses') -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $licenses }
 # What the activity compares to decide whether to unpack again: this build's library and assets.
 $stamp = (Get-FileHash -Algorithm SHA256 -LiteralPath $so).Hash.Substring(0, 16) + "-$Version"
 Set-Content -LiteralPath (Join-Path $runtimeAssets 'build.txt') -Encoding ascii -NoNewline -Value $stamp
@@ -306,7 +244,7 @@ with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
 '@
 $zipScript | Set-Content -Encoding ascii (Join-Path $stage 'addfiles.py')
 Invoke-Step 'zip' $python @('-I', (Join-Path $stage 'addfiles.py'), (Join-Path $stage 'base.apk'), (Join-Path $stage 'dex\classes.dex'),
-    (Join-Path $stage 'lib\arm64-v8a\libnod.so'), (Join-Path $stage 'lib\arm64-v8a\libmain.so'))
+    (Join-Path $stage 'lib\arm64-v8a\libmain.so'))
 Invoke-Step 'zipalign' (Join-Path $bt 'zipalign.exe') @('-f', '-P', '16', '4', (Join-Path $stage 'base.apk'), (Join-Path $stage 'aligned.apk'))
 
 # Signing.

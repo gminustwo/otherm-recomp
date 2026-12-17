@@ -2769,8 +2769,10 @@ OptRow ButtonRow(std::string label, std::string value, std::function<void(int)> 
 }
 
 #if defined(__ANDROID__)
-constexpr const char* kChooseGameHelp = "The game is not set up yet: choose your disc image.";
-constexpr const char* kAnotherGameHelp = " A: another disc image.";
+constexpr const char* kChooseGameHelp =
+    "The game is not set up yet: copy its files, extracted by Dolphin on a PC, to Android/data/"
+    "io.github.gminustwo.otherm/files/Disc/DATA over USB (the app can't read a disc image).";
+constexpr const char* kAnotherGameHelp = "";
 #else
 constexpr const char* kChooseGameHelp = "The game is not set up yet: choose the folder that holds your disc image.";
 constexpr const char* kAnotherGameHelp = " A: another folder.";
@@ -2841,6 +2843,16 @@ std::vector<OptRow> LauncherBrowseRows() {
     const GameFolder::FolderContents& found = g_launcher.contents;
     rows.push_back(NoteRow(RuntimeConfigFile::PathToUtf8(g_launcher.folder), "The folder shown. B goes up one folder.",
                            HudTheme::kCyan));
+    // The player's Dolphin reads disc images for the set-up (game_folder.cpp): a folder holding DolphinTool can be
+    // picked as it.
+    if (!found.dolphinTool.empty()) {
+        const std::filesystem::path folder = g_launcher.folder;
+        rows.push_back(ButtonRow("Use this Dolphin", "DolphinTool", [folder](int) {
+            RuntimeConfigFile::SetDolphinFolder(RuntimeConfigFile::PathToUtf8(folder));
+            RT_LOGF(RT_TAG_RUNTIME, "[launcher] Dolphin picked: %s\n", RuntimeConfigFile::PathToUtf8(folder).c_str());
+            LauncherBrowse(folder);
+        }, "Sets the game up from disc images with this Dolphin's DolphinTool. Then pick the folder with your disc image."));
+    }
     if (!found.extracted.empty()) {
         const std::filesystem::path extracted = found.extracted;
         rows.push_back(ButtonRow("Use this folder", "Extracted game", [extracted](int) { LauncherSetUp(extracted); },
@@ -2848,11 +2860,17 @@ std::vector<OptRow> LauncherBrowseRows() {
     } else if (!found.images.empty()) {
         const std::filesystem::path image = found.images.front();
         rows.push_back(ButtonRow("Use this folder", FileName(image), [image](int) { LauncherSetUp(image); },
-                                 "Sets the game up from " + FileName(image) + " (" + SizeText(image) +
-                                     "), once: a few minutes. You can delete the image afterwards."));
+                                 GameFolder::HasDolphinTool()
+                                     ? "Sets the game up from " + FileName(image) + " (" + SizeText(image) +
+                                           ") with Dolphin's DolphinTool, once: a few minutes. You can delete the image "
+                                           "afterwards."
+                                     : std::string("Needs Dolphin's DolphinTool, which wasn't found: get Dolphin from "
+                                                   "dolphin-emu.org and pick its folder here, or pick a folder Dolphin's "
+                                                   "Extract Entire Disc made.")));
     } else {
         rows.push_back(NoteRow("No disc image in this folder",
-                               "Disc images: .rvz, .iso, .wia, .gcz, .ciso or .wbfs. Or a folder Dolphin's Extract Entire Disc made.",
+                               "Disc images: .rvz, .iso, .wia, .gcz, .ciso or .wbfs (read by Dolphin's DolphinTool). Or a "
+                               "folder Dolphin's Extract Entire Disc made.",
                                HudTheme::kTextDim));
     }
     if (found.images.size() > 1) {

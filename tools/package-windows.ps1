@@ -5,7 +5,7 @@
 # The zip holds the program (the game's code in recompiled form, for the player whose disc it was built from) and the
 # port's own files, never the disc's: the start screen sets the game up from the player's disc image into Disc\DATA
 # beside the program. UserData\ (saves, settings, logs) and Metroid.ini are the player's and are not in the zip, so an
-# update copied over the folder keeps them. Downloads (once, into toolchain\downloads): Dawn's and nod's license texts.
+# update copied over the folder keeps them. Downloads (once, into toolchain\downloads): Dawn's license text.
 [CmdletBinding()]
 param([Parameter(Mandatory = $true)][string]$Version)
 $ErrorActionPreference = 'Stop'
@@ -20,9 +20,6 @@ $zip = Join-Path $dist "OtherMRecompiled-$Version-windows-x64.zip"
 foreach ($f in 'MetroidOtherM.exe', 'engine_usa.dll') {
     if (-not (Test-Path -LiteralPath (Join-Path $build $f))) { throw "no build\${f}: run tools\build-otherm.ps1 first" }
 }
-$nodVersion = 'v2.0.0-alpha.10'   # the same pin as tools\build-otherm.ps1
-$nodExe = Join-Path $root "toolchain\nodtool-$nodVersion.exe"
-if (-not (Test-Path -LiteralPath $nodExe)) { throw "no ${nodExe}: tools\build-otherm.ps1 fetches it" }
 
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force (Join-Path $app 'licenses') | Out-Null
@@ -36,7 +33,6 @@ foreach ($f in 'dsp_coef.bin', 'initial_pipeline_cache.db') {
     if (Test-Path -LiteralPath (Join-Path $build $f)) { Copy-Item -LiteralPath (Join-Path $build $f) -Destination $app }
 }
 foreach ($d in 'wii_bootstrap', 'startup') { Copy-Item -LiteralPath (Join-Path $build $d) -Destination $app -Recurse }
-Copy-Item -LiteralPath $nodExe -Destination (Join-Path $app 'nodtool.exe')
 Copy-Item -LiteralPath (Join-Path $root 'recomplauncher.json') -Destination $app   # RecompLauncher reads it beside the program
 Set-Content -LiteralPath (Join-Path $app 'portable.txt') -Encoding ascii `
     -Value 'Portable mode: settings, saves and logs go to UserData\ next to the game.'
@@ -47,7 +43,7 @@ $built = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
 Set-Content -LiteralPath (Join-Path $app 'build-fingerprint.json') -Encoding ascii -Value @(
     '{', "  `"SetupVersion`": `"Other M Recompiled $Version ($commit$dirty, built $built, Windows x64 zip)`"", '}')
 
-# Licenses: the port (GPLv3), the components in the program, the dependency trees, Dawn, nodtool.
+# Licenses: the port (GPLv3), the components in the program, the dependency trees, Dawn.
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $app 'LICENSE.txt')
 $lic = Join-Path $app 'licenses'
 Copy-Item -LiteralPath (Join-Path $root 'THIRD-PARTY-NOTICES.md') -Destination $lic
@@ -57,9 +53,7 @@ Get-ChildItem -LiteralPath (Join-Path $root 'dependencies') -Directory |
         Get-ChildItem -LiteralPath $_.FullName -File | Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING|NOTICE)' } |
             ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $lic "$name-$($_.BaseName).txt") }
     }
-foreach ($l in @(@('dawn-LICENSE', 'https://raw.githubusercontent.com/google/dawn/main/LICENSE'),
-                 @('nod-LICENSE-MIT', "https://raw.githubusercontent.com/encounter/nod/$nodVersion/LICENSE-MIT"),
-                 @('nod-LICENSE-APACHE', "https://raw.githubusercontent.com/encounter/nod/$nodVersion/LICENSE-APACHE"))) {
+foreach ($l in @(,@('dawn-LICENSE', 'https://raw.githubusercontent.com/google/dawn/main/LICENSE'))) {
     $file = Join-Path $downloads $l[0]
     if (-not (Test-Path -LiteralPath $file)) {
         & curl.exe -fsSL -o $file $l[1]
@@ -67,15 +61,15 @@ foreach ($l in @(@('dawn-LICENSE', 'https://raw.githubusercontent.com/google/daw
     }
 }
 Copy-Item -LiteralPath (Join-Path $downloads 'dawn-LICENSE') -Destination (Join-Path $lic 'dawn-LICENSE.txt')
-Copy-Item -LiteralPath (Join-Path $downloads 'nod-LICENSE-MIT') -Destination (Join-Path $lic 'nodtool-LICENSE-MIT.txt')
-Copy-Item -LiteralPath (Join-Path $downloads 'nod-LICENSE-APACHE') -Destination (Join-Path $lic 'nodtool-LICENSE-APACHE.txt')
 
 Set-Content -LiteralPath (Join-Path $app 'README.txt') -Encoding ascii -Value @(
     "Other M Recompiled $Version for Windows (x64)",
     '',
     'Start MetroidOtherM.exe. The start screen asks for the folder that holds your own disc image of Metroid: Other M',
     '(USA, R3OE01, revision 1: .rvz, .iso, .wia, .gcz, .ciso or .wbfs) and sets the game up from it once, into Disc\DATA',
-    'here. Saves, settings and logs go to UserData\ here; Metroid.ini holds your controls once you change them.',
+    'here, with your own Dolphin (dolphin-emu.org) reading the image: the port carries no console key. Or pick a folder',
+    'Dolphin made with Extract Entire Disc. Saves, settings and logs go to UserData\ here; Metroid.ini holds your',
+    'controls once you change them.',
     '',
     'Updates: the start screen offers new versions and installs them over this folder, keeping UserData, Disc and',
     'Metroid.ini. Mods (Other M Redux and others) go in UserData\mods.',

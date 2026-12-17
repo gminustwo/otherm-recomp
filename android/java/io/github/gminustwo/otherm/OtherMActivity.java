@@ -1,6 +1,7 @@
-// Other M Recompiled on Android: SDL's activity, with the game (SDL and Dawn linked in) in libmain.so and nod's disc
-// reader in libnod.so, plus what the game asks of Java (runtime/src/android/android_bridge.cpp): its folders, the disc
-// image from the system's file picker, updates, restarting and quitting.
+// Other M Recompiled on Android: SDL's activity, with the game (SDL and Dawn linked in) in libmain.so, plus what the
+// game asks of Java (runtime/src/android/android_bridge.cpp): its folders, the system's file picker (the app reads no
+// disc image: it carries no console key; the start screen explains how to copy the game's files over), updates,
+// restarting and quitting.
 package io.github.gminustwo.otherm;
 
 import android.app.Activity;
@@ -46,7 +47,7 @@ public class OtherMActivity extends SDLActivity {
 
     @Override
     protected String[] getLibraries() {
-        return new String[] {"nod", "main"};
+        return new String[] {"main"};
     }
 
     @Override

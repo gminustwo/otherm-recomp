@@ -1,11 +1,9 @@
 #include "game_folder.h"
 
-#include "disc_image.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 #if defined(__ANDROID__)
 #include "android_bridge.h"
-#include "nod_disc.h"
 #endif
 
 #include <SDL3/SDL_filesystem.h>
@@ -20,6 +18,7 @@
 #include <fstream>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <thread>
 #if !defined(_WIN32)
 #include <sys/wait.h>
@@ -68,25 +67,119 @@ void SaveDvdRoot(const fs::path& root) {
     RuntimeConfigFile::SetDvdRoot(ec || rel.empty() ? root : rel);
 }
 
+#if defined(__ANDROID__)
+// The app carries no console key, so the game comes already extracted, by Dolphin on a PC.
+std::string AndroidSetUpText() {
+    return "Not set up yet. On a PC, extract the game with Dolphin (dolphin-emu.org; right-click the game > "
+           "Properties > Filesystem > right-click the disc > Extract Entire Disc), then copy its DATA folder over USB "
+           "to Android/data/io.github.gminustwo.otherm/files/Disc/DATA on this device and start the app again.";
+}
+#endif
+
 std::string GigabytesText(uintmax_t bytes) {
     char text[32];
     std::snprintf(text, sizeof(text), "%.1f GB", double(bytes) / 1e9);
     return text;
 }
 
-// ---- nodtool (encounter/nod, MIT / Apache-2.0): Dolphin's compressed images (.rvz, .wia, .gcz) ----
+// ---- the player's own Dolphin: its DolphinTool reads the disc image ----
+//
+// The port carries no console key, so it can't open a Wii disc image itself (its partitions are encrypted). Setup has
+// the player's own Dolphin do it: `DolphinTool header` names the game and its revision, `DolphinTool extract -g`
+// unpacks the game partition. Without DolphinTool, a folder Dolphin's "Extract Entire Disc" made works as before.
 
-bool IsNodImage(const fs::path& p) {
-    const std::string ext = Lower(RuntimeConfigFile::PathToUtf8(p.extension()));
-    return ext == ".rvz" || ext == ".wia" || ext == ".gcz";
+struct ImageInfo {
+    std::string id, title;
+    int revision = -1;
+};
+
+// How to run DolphinTool: the program, and arguments before DolphinTool's own (the Linux flatpak's "run ...").
+struct DolphinTool {
+    fs::path exe;
+    std::vector<std::string> prefix;
+    std::string shown;  // for the log and messages
+};
+
+#if defined(_WIN32)
+constexpr const char* kDolphinToolName = "DolphinTool.exe";
+#elif defined(__APPLE__)
+constexpr const char* kDolphinToolName = "dolphin-tool";
+#else
+constexpr const char* kDolphinToolName = "dolphin-tool";
+#endif
+
+// DolphinTool in `folder`, or in the Dolphin app or folder there (macOS: Dolphin.app/Contents/MacOS).
+fs::path DolphinToolIn(const fs::path& folder) {
+    std::error_code ec;
+    if (folder.empty()) return {};
+    for (const fs::path& candidate : {folder / kDolphinToolName, folder / "DolphinTool.exe", folder / "dolphin-tool",
+                                      folder / "Dolphin.app" / "Contents" / "MacOS" / "dolphin-tool",
+                                      folder / "Contents" / "MacOS" / "dolphin-tool"})
+        if (fs::is_regular_file(candidate, ec)) return candidate;
+    return {};
 }
 
-fs::path NodTool() {
+std::optional<DolphinTool> FindDolphinTool() {
+    std::vector<fs::path> folders;
+    // The Dolphin folder the player picked (the start screen, or Options > Saves), and DOLPHIN_DIR.
+    if (const std::string picked = RuntimeConfigFile::DolphinFolder(); !picked.empty()) {
+        const fs::path folder = RuntimeConfigFile::PathFromUtf8(picked);
+        folders.push_back(folder);
+        folders.push_back(folder.parent_path());  // a portable Dolphin's User folder was picked
+    }
+    if (const char* dir = std::getenv("DOLPHIN_DIR"); dir != nullptr && *dir) folders.push_back(fs::u8path(dir));
+    // On PATH.
+    if (const char* path = std::getenv("PATH"); path != nullptr) {
 #if defined(_WIN32)
-    return EngineDirectory() / "nodtool.exe";
+        constexpr char kSeparator = ';';
 #else
-    return EngineDirectory() / "nodtool";
+        constexpr char kSeparator = ':';
 #endif
+        std::string list = path;
+        for (size_t at = 0; at <= list.size();) {
+            size_t end = list.find(kSeparator, at);
+            if (end == std::string::npos) end = list.size();
+            if (end > at) folders.push_back(fs::u8path(list.substr(at, end - at)));
+            at = end + 1;
+        }
+    }
+#if defined(_WIN32)
+    for (const char* var : {"ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"}) {
+        if (const char* base = std::getenv(var); base != nullptr && *base) {
+            for (const char* name : {"Dolphin", "Dolphin-x64", "Dolphin Emulator"}) folders.push_back(fs::u8path(base) / name);
+            folders.push_back(fs::u8path(base) / "Programs" / "Dolphin");
+        }
+    }
+#elif defined(__APPLE__)
+    folders.push_back("/Applications");
+    if (const char* home = std::getenv("HOME")) folders.push_back(fs::path(home) / "Applications");
+#else
+    folders.push_back("/usr/bin");
+    folders.push_back("/usr/local/bin");
+    folders.push_back("/usr/games");
+#endif
+    for (const fs::path& folder : folders)
+        if (const fs::path exe = DolphinToolIn(folder); !exe.empty())
+            return DolphinTool{exe, {}, RuntimeConfigFile::PathToUtf8(exe)};
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__)
+    // Dolphin from Flathub (what EmuDeck installs on a Steam Deck): its dolphin-tool, through flatpak.
+    std::error_code ec;
+    const char* home = std::getenv("HOME");
+    const bool flatpak = fs::is_directory("/var/lib/flatpak/app/org.DolphinEmu.dolphin-emu", ec) ||
+                         (home != nullptr && fs::is_directory(fs::path(home) / ".local/share/flatpak/app/org.DolphinEmu.dolphin-emu", ec));
+    for (const char* bin : {"/usr/bin/flatpak", "/bin/flatpak"})
+        if (flatpak && fs::is_regular_file(bin, ec))
+            return DolphinTool{bin, {"run", "--command=dolphin-tool", "--filesystem=host", "org.DolphinEmu.dolphin-emu"},
+                               "Dolphin (flatpak)"};
+#endif
+    return std::nullopt;
+}
+
+std::string NoDolphinToolText() {
+    return "Setting up from a disc image uses Dolphin's DolphinTool, which wasn't found. Install Dolphin from "
+           "dolphin-emu.org and pick its folder here (the one with " + std::string(kDolphinToolName) +
+           "), or extract the game in Dolphin (right-click the game > Properties > Filesystem > right-click the disc > "
+           "Extract Entire Disc) and pick that folder.";
 }
 
 // Runs `exe` with `args` (UTF-8) and no window; `output` gets what it writes (stdout and stderr). Its exit code, or
@@ -152,44 +245,37 @@ std::string LineAfter(const std::string& text, const std::string& prefix) {
     return {};
 }
 
-bool NodToolReady(std::string& error) {
-    std::error_code ec;
-    if (fs::is_regular_file(NodTool(), ec)) return true;
-    error = "this build reads .rvz, .wia and .gcz images with nodtool, which is missing beside the program. Convert "
-            "the image to .iso with Dolphin (right-click the game > Convert File), or download the game again.";
-    return false;
-}
-
-// `nodtool info`: "Game ID: R3OE01", "Title: ...", "Disc 1, Revision 1" (the lines this file reads).
-bool NodProbe(const fs::path& image, DiscImage::Info& info, std::string& error) {
-    if (!NodToolReady(error)) return false;
+// `DolphinTool header -i <image>`: "Game ID: R3OE01", "Revision: 1", "Internal Name: Metroid: Other M".
+bool DolphinProbe(const DolphinTool& tool, const fs::path& image, ImageInfo& info, std::string& error) {
+    std::vector<std::string> args = tool.prefix;
+    for (const char* a : {"header", "-i"}) args.push_back(a);
+    args.push_back(RuntimeConfigFile::PathToUtf8(image));
     std::string text;
-    const int code = RunTool(NodTool(), {"info", RuntimeConfigFile::PathToUtf8(image)}, text);
+    const int code = RunTool(tool.exe, args, text);
     info.id = LineAfter(text, "Game ID: ");
-    info.title = LineAfter(text, "Title: ");
+    info.title = LineAfter(text, "Internal Name: ");
+    const std::string revision = LineAfter(text, "Revision: ");
+    info.revision = revision.empty() ? -1 : std::atoi(revision.c_str());
     if (code != 0 || info.id.empty()) {
-        error = "nodtool could not read it (exit " + std::to_string(code) + "): " + text.substr(0, 400);
+        error = tool.shown + " could not read it (exit " + std::to_string(code) + "): " + text.substr(0, 400);
         return false;
-    }
-    info.revision = 0;
-    for (size_t at = text.find("Disc "); at != std::string::npos; at = text.find("Disc ", at + 1)) {
-        const size_t rev = text.find(", Revision ", at);
-        if (rev != std::string::npos && rev - at < 12) {
-            info.revision = std::atoi(text.c_str() + rev + 11);
-            break;
-        }
     }
     return true;
 }
 
-// `nodtool extract` writes the data partition's sys/ and files/ into `out`, as DiscImage::Extract does.
-bool NodExtract(const fs::path& image, const fs::path& out, std::string& error) {
-    if (!NodToolReady(error)) return false;
+// `DolphinTool extract -g` writes the game partition as <folder>/DATA, with sys/ and files/ inside.
+bool DolphinExtract(const DolphinTool& tool, const fs::path& image, const fs::path& folder, std::string& error) {
+    std::vector<std::string> args = tool.prefix;
+    for (const char* a : {"extract", "-i"}) args.push_back(a);
+    args.push_back(RuntimeConfigFile::PathToUtf8(image));
+    args.push_back("-o");
+    args.push_back(RuntimeConfigFile::PathToUtf8(folder));
+    args.push_back("-g");
+    args.push_back("-q");
     std::string text;
-    const int code = RunTool(NodTool(), {"extract", RuntimeConfigFile::PathToUtf8(image), RuntimeConfigFile::PathToUtf8(out), "-q"},
-                             text);
-    if (code != 0 || !IsExtractedDisc(out)) {
-        error = "nodtool extract failed (exit " + std::to_string(code) + "): " + text.substr(0, 400);
+    const int code = RunTool(tool.exe, args, text);
+    if (code != 0 || !IsExtractedDisc(folder / "DATA")) {
+        error = tool.shown + " could not extract it (exit " + std::to_string(code) + "): " + text.substr(0, 400);
         return false;
     }
     return true;
@@ -224,7 +310,7 @@ uintmax_t FolderBytes(const fs::path& folder) {
 std::mutex g_mutex;
 SetUpStatus g_status;            // guarded by g_mutex
 fs::path g_finishedRoot;         // the game folder to save, once finished ok (saved on the start screen's thread)
-fs::path g_staging;              // nodtool's output while it runs (its progress is measured from what it wrote)
+fs::path g_staging;              // DolphinTool's output while it runs (its progress is measured from what it wrote)
 std::atomic<float> g_fraction{-1.0f};
 Clock::time_point g_started;
 Clock::time_point g_nextMeasure;
@@ -247,12 +333,11 @@ void ShowProgress(int done, int total) {
 }
 
 // Unpacks a disc image into <game folder>/Disc/DATA. "" on success, else why not. `probe` and `extract` read the image
-// (`name` in messages, `from` in the log): a file through DiscImage or nodtool, or on Android the document the system's
-// picker handed over, through nod.
+// (`name` in messages, `from` in the log) through the player's DolphinTool.
 std::string SetUpFrom(const std::string& name, const std::string& from,
-                      const std::function<bool(DiscImage::Info&, std::string&)>& probe,
+                      const std::function<bool(ImageInfo&, std::string&)>& probe,
                       const std::function<bool(const fs::path&, std::string&)>& extract) {
-    DiscImage::Info info;
+    ImageInfo info;
     std::string error;
     if (!probe(info, error)) return name + ": " + error;
     if (info.id != kGameId)
@@ -281,19 +366,29 @@ std::string SetUpFrom(const std::string& name, const std::string& from,
 }
 
 std::string SetUpFromImage(const fs::path& image) {
-    const bool nod = IsNodImage(image);
+    const std::optional<DolphinTool> tool = FindDolphinTool();
+    if (!tool) return NoDolphinToolText();
+    RT_LOGF(RT_TAG_RUNTIME, "[launcher] reading the disc image with %s\n", tool->shown.c_str());
     return SetUpFrom(
         RuntimeConfigFile::PathToUtf8(image.filename()), RuntimeConfigFile::PathToUtf8(image),
-        [&](DiscImage::Info& info, std::string& error) {
-            return nod ? NodProbe(image, info, error) : DiscImage::Probe(image, info, error);
-        },
+        [&](ImageInfo& info, std::string& error) { return DolphinProbe(*tool, image, info, error); },
         [&](const fs::path& staging, std::string& error) {
-            if (!nod) return DiscImage::Extract(image, staging, &ShowProgress, error);
+            // DolphinTool writes <folder>/DATA: into a folder beside the staging one, then moved into its place.
+            const fs::path work = staging.parent_path() / "DATA.dolphin";
+            std::error_code ec;
+            fs::remove_all(work, ec);
+            fs::create_directories(work, ec);
             {
                 std::lock_guard lock(g_mutex);
-                g_staging = staging;
+                g_staging = work / "DATA";
             }
-            return NodExtract(image, staging, error);
+            const bool ok = DolphinExtract(*tool, image, work, error);
+            if (ok) {
+                fs::rename(work / "DATA", staging, ec);
+                if (ec) error = "could not move the extracted files into place: " + ec.message();
+            }
+            fs::remove_all(work, ec);
+            return ok && !ec;
         });
 }
 
@@ -378,22 +473,25 @@ std::string Describe() {
         return RuntimeConfigFile::PathToUtf8(configured) + ": " + problem;
     }
 #if defined(__ANDROID__)
-    return "Not set up yet: choose your disc image (USA, R3OE01, revision 1: .rvz, .iso, .wia, .gcz, .ciso or .wbfs). "
-           "It is set up once; you can delete the image afterwards.";
+    return AndroidSetUpText();
 #else
     return "Not set up yet: choose the folder that holds your disc image (USA, R3OE01, revision 1: .rvz, .iso, .wia, "
-           ".gcz, .ciso or .wbfs). It is set up once; you can delete the image afterwards.";
+           ".gcz, .ciso or .wbfs); Dolphin's DolphinTool reads it, once. Or a folder Dolphin's Extract Entire Disc "
+           "made.";
 #endif
 }
 
 bool IsImage(const fs::path& p) {
     const std::string ext = Lower(RuntimeConfigFile::PathToUtf8(p.extension()));
-    return ext == ".iso" || ext == ".ciso" || ext == ".wbfs" || IsNodImage(p);
+    return ext == ".iso" || ext == ".ciso" || ext == ".wbfs" || ext == ".rvz" || ext == ".wia" || ext == ".gcz";
 }
+
+bool HasDolphinTool() { return FindDolphinTool().has_value(); }
 
 FolderContents Scan(const fs::path& folder) {
     FolderContents out;
     out.extracted = Find(folder);
+    out.dolphinTool = DolphinToolIn(folder);
     std::error_code ec;
     std::vector<std::pair<uintmax_t, fs::path>> images;
     for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
@@ -441,36 +539,16 @@ void StartSetUp(const fs::path& source) {
 }
 
 #if defined(__ANDROID__)
-void StartSetUpFromDocument(const std::string& uri, const std::string& name) {
-    const std::string shown = name.empty() ? std::string("the picked file") : name;
+void StartSetUpFromDocument(const std::string&, const std::string& name) {
     {
         std::lock_guard lock(g_mutex);
         if (g_status.running) return;
         g_status = SetUpStatus{};
-        g_status.running = true;
-        g_status.source = shown;
-        g_finishedRoot.clear();
-        g_staging.clear();
-        g_fraction = -1.0f;
-        g_expectedBytes = 0;
+        g_status.source = name.empty() ? std::string("the picked file") : name;
         g_started = Clock::now();
-        g_nextMeasure = g_started;
     }
-    // Opened here, on the start screen's thread (Java's), and read on the worker.
-    const int fd = AndroidBridge::OpenDocument(uri);
-    if (fd < 0) {
-        Finish(false, shown + " could not be opened.", {});
-        return;
-    }
-    std::thread([fd, shown] {
-        const std::string problem = SetUpFrom(
-            shown, "the picked file " + shown,
-            [fd](DiscImage::Info& info, std::string& error) { return NodDisc::Probe(fd, info, error); },
-            [fd](const fs::path& staging, std::string& error) { return NodDisc::Extract(fd, staging, &ShowProgress, error); });
-        close(fd);
-        if (problem.empty()) Finish(true, "Set up from " + shown + ". You can delete the image now.", GameRoot() / "Disc" / "DATA");
-        else Finish(false, problem, {});
-    }).detach();
+    // The app carries no console key, so it can't open a Wii disc image (its partitions are encrypted).
+    Finish(false, AndroidSetUpText(), {});
 }
 #endif
 
@@ -482,7 +560,7 @@ SetUpStatus Progress() {
     }
     if (g_status.running) {
         g_status.seconds = std::chrono::duration<double>(Clock::now() - g_started).count();
-        // nodtool says nothing while it works: what it wrote so far against what the disc's file table lists,
+        // DolphinTool says nothing while it works (-q): what it wrote so far against what the disc's file table lists,
         // measured twice a second.
         if (!g_staging.empty() && Clock::now() >= g_nextMeasure) {
             g_nextMeasure = Clock::now() + std::chrono::milliseconds(500);
