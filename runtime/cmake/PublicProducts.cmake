@@ -1,11 +1,8 @@
 # The game's build graph: the runtime objects, the translated shards (the translator owns that graph) and the
 # program itself.
 
-set(DATA_INIT_FILE "${OTHERM_RUNTIME_SOURCE_DIR}/../generated/data_sections_init.cpp")
-set(DATA_INIT_BLOB_ASM "${OTHERM_RUNTIME_SOURCE_DIR}/../generated/data_sections_init_blobs.S")
-if(EXISTS "${DATA_INIT_FILE}")
-    list(APPEND SOURCES "${DATA_INIT_FILE}")
-endif()
+# The game's own bytes are not built in: its main program comes from the player's files at start
+# (src/game_image.cpp), so the translator's data_sections_init.cpp and its blobs are not compiled.
 # Crash-report symbolization table emitted by generate-data-init. The stub
 # (deliberately outside the globbed src/ tree so it is never picked up twice)
 # keeps link succeeding when the generated table has not been produced yet.
@@ -14,11 +11,6 @@ if(EXISTS "${GUEST_SYMBOL_TABLE_FILE}")
     list(APPEND SOURCES "${GUEST_SYMBOL_TABLE_FILE}")
 else()
     list(APPEND SOURCES "${OTHERM_RUNTIME_SOURCE_DIR}/cmake/guest_symbol_table_stub.cpp")
-endif()
-if(EXISTS "${DATA_INIT_BLOB_ASM}")
-    enable_language(ASM)
-    set_source_files_properties("${DATA_INIT_BLOB_ASM}" PROPERTIES LANGUAGE ASM SKIP_UNITY_BUILD_INCLUSION ON)
-    list(APPEND SOURCES "${DATA_INIT_BLOB_ASM}")
 endif()
 list(REMOVE_DUPLICATES SOURCES)
 
