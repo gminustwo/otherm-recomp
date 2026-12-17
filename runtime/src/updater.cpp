@@ -3,10 +3,12 @@
 #include "aurora_events.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
+#include "standalone_save_state.h"
 
 #include <SDL3/SDL_filesystem.h>
 
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -62,6 +64,8 @@ constexpr const char* kAndroidPackage = "update.apk";
 #endif
 std::mutex g_mutex;
 std::string g_current, g_latest;
+// The latest release's state fingerprint, from the "save-states: <hex>" line of its notes; empty when they have none.
+std::string g_latestStates;
 std::once_flag g_started;
 
 fs::path EngineDir() {
@@ -116,6 +120,21 @@ bool Newer(const std::string& latest, const std::string& current) {
 
 void Download();
 
+// "save-states: 0123456789abcdef" anywhere in the release's JSON (its notes carry it in an HTML comment, which GitHub
+// does not show): the fingerprint of the states that release loads, lowercase; empty when there is none.
+std::string StatesLine(const std::string& json) {
+    static const std::string kKey = "save-states:";
+    for (size_t at = json.find(kKey); at != std::string::npos; at = json.find(kKey, at + 1)) {
+        size_t i = at + kKey.size();
+        while (i < json.size() && json[i] == ' ') ++i;
+        std::string hex;
+        while (i < json.size() && hex.size() < 16 && std::isxdigit(static_cast<unsigned char>(json[i])))
+            hex += static_cast<char>(std::tolower(static_cast<unsigned char>(json[i++])));
+        if (hex.size() == 16) return hex;
+    }
+    return {};
+}
+
 void Check() {
 #if defined(__ANDROID__)
     // No curl there: Java's HTTPS.
@@ -144,8 +163,12 @@ void Check() {
     const std::string tag = body.substr(open + 1, close - open - 1);
     std::lock_guard<std::mutex> lock(g_mutex);
     g_latest = tag;
+    g_latestStates = StatesLine(body);
     g_state = Newer(tag, g_current) ? State::Available : State::UpToDate;
-    RT_LOGF(RT_TAG_RUNTIME, "update check: running %s, latest %s\n", g_current.c_str(), tag.c_str());
+    const std::string ours = StandaloneState::FingerprintText();
+    const char* states = g_latestStates.empty() ? "its notes don't say" : g_latestStates == ours ? "the same" : "different";
+    RT_LOGF(RT_TAG_RUNTIME, "update check: running %s, latest %s; save states: %s (this build %s, the latest %s)\n",
+            g_current.c_str(), tag.c_str(), states, ours.c_str(), g_latestStates.empty() ? "-" : g_latestStates.c_str());
     if (kTestUrl && std::getenv("OTHERM_UPDATE_TEST_INSTALL") && g_state == State::Available) {  // tests: as if chosen in Options
         g_state = State::Downloading;
         std::thread(Download).detach();
@@ -382,6 +405,12 @@ std::string Current() {
 std::string Latest() {
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_latest;
+}
+
+StatesAfterUpdate LatestStates() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_latestStates.empty()) return StatesAfterUpdate::Unknown;
+    return g_latestStates == StandaloneState::FingerprintText() ? StatesAfterUpdate::Load : StatesAfterUpdate::DontLoad;
 }
 
 void Install() {

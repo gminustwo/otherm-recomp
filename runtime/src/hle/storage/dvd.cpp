@@ -287,7 +287,9 @@ static fs::path ResolveDvdMappedHostPath(const std::string& dvdPath, const fs::p
 // DVD*Async completions are queued and run from the scheduler's callback drain, as the DI interrupt
 // does on hardware. Calling them inside DVDReadAsync can re-enter a chunked loader (one whose callback
 // issues the next chunk before the caller has advanced its offset) without end.
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 struct PendingDvdCallback { uint32_t callbackPtr; int32_t result; uint32_t commandBlock; };
+// } save-state format
 static std::mutex g_pendingDvdCallbackMutex;
 static std::deque<PendingDvdCallback> g_pendingDvdCallbacks;
 static void QueueDvdCallback(uint32_t callbackPtr, int32_t result, uint32_t commandBlock) {
@@ -296,6 +298,7 @@ static void QueueDvdCallback(uint32_t callbackPtr, int32_t result, uint32_t comm
     g_pendingDvdCallbacks.push_back({callbackPtr, result, commandBlock});
 }
 // Save states: completions queued for the guest and not yet run (the reads themselves are done).
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 void DVD_HLE_SaveState(SaveState::Writer& out) {
     std::lock_guard<std::mutex> lock(g_pendingDvdCallbackMutex);
     out.Pod(uint32_t(g_pendingDvdCallbacks.size()));
@@ -307,6 +310,7 @@ void DVD_HLE_LoadState(SaveState::Reader& in) {
     g_pendingDvdCallbacks.clear();
     for (uint32_t i = 0, n = in.Get<uint32_t>(); i < n && in.Ok(); ++i) g_pendingDvdCallbacks.push_back(in.Get<PendingDvdCallback>());
 }
+// } save-state format
 
 bool DvdProcessPendingCallbacks(CpuContext* cpu) {
     static thread_local int depth = 0;

@@ -26,7 +26,8 @@ them in place.
   21:9 and 32:9, with the HUD moved to the screen's edges), frame interpolation to 90, 120, 144 or 240 FPS, V-Sync,
   and the game's bloom (the glow around bright lights): as the game draws it, at the Wii's resolution, blurred to
   that softness, or off (Dolphin's bloom graphics mods).
-- **Save states** (F5 / F9, or a held controller chord set in Options > Controls).
+- **Save states** (F5 / F9, or a held controller chord set in Options > Controls). They keep loading after an update
+  that leaves the game's translated code alone; before you update, Options > Game > Update says whether yours will.
 - **Skip cutscenes**: Start, A or LB (Backspace on the keyboard) skips a movie or an in-engine cutscene. In-engine
   cutscenes end through the game's own skip, the one it offers after you have seen a cutscene, so the game carries
   on exactly as after watching it. Options > Game > Skip cutscenes: **Any** (the default) or **Seen ones** (the
@@ -261,8 +262,8 @@ have at hand:
   texture pack if you use one, your CPU and graphics card.
 - **A screenshot or a short video** for anything you can see.
 
-A save state from just before the problem can help too, but states only load into the build that made them: mention
-that you have one, and we'll ask for it if needed.
+A save state from just before the problem can help too, but a state loads only in versions with the same game code
+as the one that made it: mention that you have one, and we'll ask for it if needed.
 
 Ideas and feature requests go on
 [Discussions > Feature Requests](https://github.com/gminustwo/otherm-recomp/discussions/categories/feature-requests)

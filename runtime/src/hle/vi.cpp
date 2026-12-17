@@ -118,6 +118,7 @@ bool ReadGuestRenderModeObj(uint32_t guestPtr, GXRenderModeObj& out) {
     return true;
 }
 
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 struct ViState {
     bool initialized = false;
     uint32_t tvFormat = 0; // VIGetTvFormat returns VI_NTSC before VIInit
@@ -169,6 +170,7 @@ struct ViState {
 
 std::mutex g_viMutex;
 ViState g_vi;
+// } save-state format
 
 
 // Guest-side state addresses used by the SDK's VI globals.
@@ -1935,6 +1937,7 @@ PPC_NATIVE_OVERRIDE(8011D680, VIGetScanMode_HLE, uint32_t, (), ());
 
 uint32_t OthermPresentedFrames() { return g_othermFramesFn(); }
 
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 void VI_HLE_SaveState(SaveState::Writer& out) {
     std::lock_guard<std::mutex> lock(g_viMutex);
     out.Pod(g_vi);
@@ -1948,3 +1951,4 @@ void VI_HLE_LoadState(SaveState::Reader& in) {
     // Real-time pacing restarts from now: the saved time point belongs to the session that wrote the state.
     g_vi.lastRetrace = Clock::now();
 }
+// } save-state format

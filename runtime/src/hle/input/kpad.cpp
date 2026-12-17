@@ -54,6 +54,7 @@ constexpr int8_t kWpadErrNoController = -1;
 constexpr float kRawAccZero = 512.0f;
 constexpr float kRawAccPerG = 100.0f;
 
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 struct ChannelState {
     uint32_t prevHold = 0;
     float repeatLeft = 0.0f;  // seconds to the next KPAD_BUTTON_RPT pulse while the same buttons stay held
@@ -62,6 +63,7 @@ struct ChannelState {
     float prevFsAcc[3] = {0.0f, -1.0f, 0.0f};
     float accVertical[2] = {1.0f, 0.0f};  // KPADStatus.acc_vertical, level at rest
 };
+// } save-state format
 
 // KPAD runs its accelerometer filters once per report from the remote, about 200 a second, so
 // one 60 Hz read stands for about three of them.
@@ -94,7 +96,9 @@ void UpdateAccVertical(ChannelState& state, const float* acc) {
     }
 }
 
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 std::array<ChannelState, 4> g_channels{};
+// } save-state format
 
 // Euclidean length of a 3-vector.
 float Length(const float* v) {
@@ -271,8 +275,10 @@ bool ReadSample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
 } // namespace
 
 // Save states: KPAD's per-channel filters and button-repeat timers.
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 void KPAD_HLE_SaveState(SaveState::Writer& out) { out.Pod(g_channels); }
 void KPAD_HLE_LoadState(SaveState::Reader& in) { in.Pod(g_channels); }
+// } save-state format
 
 // KPADRead: fills KPADStatus[0] for `chan` from the Bluetooth remote, returns the entry count.
 extern "C" int32_t KPAD__Read_HLE(uint32_t chan, uint32_t statusPtr, uint32_t count)

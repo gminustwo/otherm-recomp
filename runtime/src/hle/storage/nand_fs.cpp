@@ -45,7 +45,9 @@ void LogNandWarning(const char* func, const char* fmt, ...) {
 // ============================================================================
 
 std::map<int32_t, FileHandle> g_fileHandles;
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 static int32_t g_nextFd = 100; // Start at 100 to avoid confusion with stdio fds
+// } save-state format
 std::mutex g_fdMutex;
 
 int32_t AllocateFd(const std::filesystem::path& path, FILE* file, int32_t mode) {
@@ -57,6 +59,7 @@ int32_t AllocateFd(const std::filesystem::path& path, FILE* file, int32_t mode) 
 
 // Save states: the descriptor counter (the game keeps fds in its memory). Open files are not carried
 // over, so a state can only be captured while none is open; a restore closes the ones opened since.
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 bool NAND_HLE_SaveState(SaveState::Writer& out, std::string& error) {
     std::lock_guard<std::mutex> lock(g_fdMutex);
     if (!g_fileHandles.empty()) {
@@ -75,6 +78,7 @@ void NAND_HLE_LoadState(SaveState::Reader& in) {
     g_fileHandles.clear();
     in.Pod(g_nextFd);
 }
+// } save-state format
 
 FileHandle* GetHandle(int32_t fd) {
     auto it = g_fileHandles.find(fd);

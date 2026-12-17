@@ -132,6 +132,51 @@ set_target_properties(otherm_runtime_common PROPERTIES UNITY_BUILD ON UNITY_BUIL
 target_precompile_headers(otherm_runtime_common PRIVATE "${OTHERM_RUNTIME_SOURCE_DIR}/include/otherm_pch.h")
 otherm_apply_common_compile_options(otherm_runtime_common)
 
+# Save states' fingerprint (cmake/StateFingerprint.cmake says what it covers): recomputed whenever one of its inputs
+# changes, written to state_fingerprint.cpp (compiled in) and state_fingerprint.txt (for a release's notes).
+set(OTHERM_REPO_DIR "${OTHERM_RUNTIME_SOURCE_DIR}/..")
+file(GLOB OTHERM_SHARD_HEADERS CONFIGURE_DEPENDS "${OTHERM_TRANSLATED_SHARD_ROOT}/*/*.h")
+set(state_inputs "")
+set(state_depends "")
+foreach(path IN LISTS OTHERM_BASE_COMMON_SHARDS OTHERM_BASE_REGISTRATION_SOURCES OTHERM_SHARD_HEADERS)
+    file(RELATIVE_PATH name "${OTHERM_TRANSLATED_SHARD_ROOT}" "${path}")
+    list(APPEND state_inputs "bytes|${name}|${path}")
+    list(APPEND state_depends "${path}")
+endforeach()
+foreach(name IN ITEMS
+        runtime/src/save_state.cpp runtime/src/standalone_save_state.cpp runtime/include/save_state.h
+        runtime/include/save_state_resume.h runtime/include/fiber_manager.h
+        runtime/include/isa/ppc_isa_context.h project/resumable_functions.inc)
+    list(APPEND state_inputs "text|${name}|${OTHERM_REPO_DIR}/${name}")
+    list(APPEND state_depends "${OTHERM_REPO_DIR}/${name}")
+endforeach()
+foreach(name IN ITEMS
+        runtime/src/hle/vi.cpp runtime/src/hle/audio/audio.cpp runtime/src/hle/input/kpad.cpp
+        runtime/src/hle/os/os_sleep.cpp runtime/src/hle/storage/dvd.cpp runtime/src/hle/storage/nand_async.cpp
+        runtime/src/hle/storage/nand_fs.cpp runtime/src/hle/gx/gx_init.cpp runtime/src/virtual_remote.cpp)
+    list(APPEND state_inputs "marked|${name}|${OTHERM_REPO_DIR}/${name}")
+    list(APPEND state_depends "${OTHERM_REPO_DIR}/${name}")
+endforeach()
+list(SORT state_inputs)
+string(REPLACE ";" "\n" state_inputs "${state_inputs}")
+set(OTHERM_STATE_INPUTS "${CMAKE_CURRENT_BINARY_DIR}/state_fingerprint_inputs.txt")
+file(WRITE "${OTHERM_STATE_INPUTS}.tmp" "${state_inputs}\n")
+file(COPY_FILE "${OTHERM_STATE_INPUTS}.tmp" "${OTHERM_STATE_INPUTS}" ONLY_IF_DIFFERENT)
+file(REMOVE "${OTHERM_STATE_INPUTS}.tmp")
+set(OTHERM_STATE_FINGERPRINT_CPP "${CMAKE_CURRENT_BINARY_DIR}/state_fingerprint.cpp")
+set(OTHERM_STATE_FINGERPRINT_TXT "${CMAKE_BINARY_DIR}/state_fingerprint.txt")
+add_custom_command(
+    OUTPUT "${OTHERM_STATE_FINGERPRINT_CPP}" "${OTHERM_STATE_FINGERPRINT_TXT}"
+    COMMAND "${CMAKE_COMMAND}" "-DFINGERPRINT_INPUTS=${OTHERM_STATE_INPUTS}"
+            "-DFINGERPRINT_CPP=${OTHERM_STATE_FINGERPRINT_CPP}" "-DFINGERPRINT_TXT=${OTHERM_STATE_FINGERPRINT_TXT}"
+            -P "${OTHERM_RUNTIME_SOURCE_DIR}/cmake/StateFingerprint.cmake"
+    DEPENDS "${OTHERM_RUNTIME_SOURCE_DIR}/cmake/StateFingerprint.cmake" "${OTHERM_STATE_INPUTS}" ${state_depends}
+    COMMENT "Save-state fingerprint"
+    VERBATIM)
+set_source_files_properties("${OTHERM_STATE_FINGERPRINT_CPP}" PROPERTIES
+    GENERATED ON SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON)
+target_sources(otherm_runtime_common PRIVATE "${OTHERM_STATE_FINGERPRINT_CPP}")
+
 # Host ISA guard. Windows and Linux x86_64 product targets use x86-64-v3, so
 # this object deliberately keeps the plain baseline ISA and checks the CPU
 # before any AVX2/FMA code can execute. AArch64 has no equivalent optional ISA

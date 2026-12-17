@@ -1957,10 +1957,25 @@ std::vector<OptRow> OptionsRows(int tab) {
                                     : st == S::UpToDate ? "Up to date (" + Updater::Current() + ")"
                                     : st == S::Failed ? Updater::Current() + ", couldn't check - retry"
                                                       : Updater::Current();  // the version stays visible
-            rows.push_back({"Update", value, [](int d) {
+            OptRow update{"Update", value, [](int d) {
                 if (d == 0) Updater::Install();
             }, st == S::Available ? "Downloads the new version, then restarts the game into it. Saves and settings are kept."
-                                  : "New versions are checked for when the game starts."});
+                                  : "New versions are checked for when the game starts."};
+            // Save states load only in a version with the same translated game and state layout (#71).
+            if (st == S::Available) {
+                switch (Updater::LatestStates()) {
+                case Updater::StatesAfterUpdate::Load: update.help += " Save states carry over."; break;
+                case Updater::StatesAfterUpdate::DontLoad:
+                    update.warn = "Save states from this version won't load in " + Updater::Latest() +
+                                  ": save in the game first.";
+                    break;
+                case Updater::StatesAfterUpdate::Unknown:
+                    update.warn = "Save states from this version may not load in " + Updater::Latest() +
+                                  ": save in the game first.";
+                    break;
+                }
+            }
+            rows.push_back(std::move(update));
             rows.push_back({"Check for updates", OnOff(Updater::CheckEnabled()), [](int) {
                 Updater::SetCheckEnabled(!Updater::CheckEnabled());
             }, "Look for a new version each time the game starts."});

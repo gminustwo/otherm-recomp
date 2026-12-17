@@ -430,6 +430,7 @@ extern "C" void OSSleepThread_HLE_801138e0(CpuContext* ctx)
 PPC_NATIVE_OVERRIDE_VOID(801138E0, OSSleepThread_HLE_801138e0, (CpuContext* ctx), (ctx));
 
 // Save states: the host side of the OS HLE (sleep timers, parks, interrupt state); the rest is guest memory.
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 void OS_HLE_SaveState(SaveState::Writer& out)
 {
     using namespace OsHleInternal;
@@ -472,3 +473,4 @@ void OS_HLE_LoadState(SaveState::Reader& in)
     gOutstandingParks.clear();
     for (uint32_t i = 0, n = in.Get<uint32_t>(); i < n && in.Ok(); ++i) gOutstandingParks.insert(in.Get<uint32_t>());
 }
+// } save-state format
