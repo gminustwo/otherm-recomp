@@ -2542,6 +2542,16 @@ std::vector<OptRow> OptionsRows(int tab) {
         table("Save state", chordCell(PadHotkey::SaveState, false), chordCell(PadHotkey::SaveState, true), chordHelp);
         table("Load state", chordCell(PadHotkey::LoadState, false), chordCell(PadHotkey::LoadState, true), chordHelp);
 
+        {
+            static constexpr const char* kPromptNames[] = {"Automatic", "Xbox", "PlayStation", "Nintendo"};
+            const int32_t prompts = RuntimeConfigFile::ButtonPrompts();
+            rows.push_back({"Button prompts", kPromptNames[prompts + 1], [](int d) {
+                const int32_t next = (RuntimeConfigFile::ButtonPrompts() + 1 + (d < 0 ? 3 : 1)) % 4 - 1;
+                RuntimeConfigFile::SetButtonPrompts(next);
+                RT_LOGF(RT_TAG_RUNTIME, "[settings] button prompts: %s\n", kPromptNames[next + 1]);
+            }, "The controller buttons the game shows. Automatic follows the controller you last pressed; the others "
+               "keep that set whatever the controller says it is. The keyboard keeps its own."});
+        }
         OptRow vibration{"Vibration", g_rumbleStrength == 0 ? std::string("Off") : Percent(g_rumbleStrength), [](int d) {
             SetRumbleStrength(d == 0 ? (g_rumbleStrength >= 200 ? 0 : g_rumbleStrength + 10) : g_rumbleStrength + d * 10);
         }, "How hard the controller rumbles when the game shakes the Wii Remote: 100% is the usual, 0% is off."};

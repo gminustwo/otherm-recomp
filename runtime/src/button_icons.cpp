@@ -149,7 +149,7 @@ std::vector<unsigned char> ReadAll(const fs::path& path) {
     return std::vector<unsigned char>((std::istreambuf_iterator<char>(in)), {});
 }
 
-// A bold sans font: Windows, Debian / Ubuntu, Arch / SteamOS, Fedora, macOS, then whatever fontconfig offers.
+// A bold sans font: Windows, Android, Debian / Ubuntu, Arch / SteamOS, Fedora, macOS, then whatever fontconfig offers.
 const Font& BoldFont() {
     static Font font;
     static std::once_flag once;
@@ -159,6 +159,13 @@ const Font& BoldFont() {
         const char* windir = std::getenv("WINDIR");
         const fs::path fonts = fs::path(windir != nullptr ? windir : "C:\\Windows") / "Fonts";
         candidates = {fonts / "arialbd.ttf", fonts / "segoeuib.ttf"};
+#elif defined(__ANDROID__)
+        // Android 11 and older have Roboto-Bold; 12 and newer only a variable Roboto (drawn at its regular weight) and
+        // RobotoStatic-Regular. Without one, the Xbox and Nintendo prompts kept the Wii's letters there (Discussion #54,
+        // a Retroid Pocket 6; #71's log, an AYN Odin2 Portal: 3 of their 17 pictures drawn).
+        candidates = {"/system/fonts/Roboto-Bold.ttf", "/system/fonts/NotoSans-Bold.ttf", "/system/fonts/DroidSans-Bold.ttf",
+                      "/system/fonts/RobotoStatic-Regular.ttf", "/system/fonts/Roboto-Regular.ttf",
+                      "/system/fonts/NotoSans-Regular.ttf", "/system/fonts/DroidSans.ttf"};
 #else
         candidates = {"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
                       "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf", "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
@@ -170,6 +177,9 @@ const Font& BoldFont() {
             if (n > 0) candidates.emplace_back(std::string(buffer, n));
         }
 #endif
+        // OTHERM_ICON_FONT=<file> (tests): that font first, e.g. a variable one as Android 12 has.
+        if (const char* test = std::getenv("OTHERM_ICON_FONT"); test != nullptr && *test != '\0')
+            candidates.insert(candidates.begin(), fs::u8path(test));
         std::error_code ec;
         for (const auto& path : candidates) {
             if (!fs::is_regular_file(path, ec)) continue;
