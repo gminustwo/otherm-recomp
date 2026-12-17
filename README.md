@@ -93,6 +93,9 @@ picture, which the game shows stretched to 16:9. A copy at twice the frame rate 
 game draws movies at 30. The game still plays its own movie underneath: its sound, subtitles, timing and skipping
 are unchanged, and the copy follows it frame by frame. Options > Textures > **HD cutscenes** turns them off.
 
+An AV1 copy saved as `.mp4` only needs its container changed, which keeps every frame as it is:
+`ffmpeg -i dm01to02.mp4 -c copy dm01to02.ivf` (any sound track in it is left out).
+
 A set of copies can also be shared as a mod: a folder with a `movies` folder in it, holding the `.ivf` files.
 
 ```
