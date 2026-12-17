@@ -1636,7 +1636,7 @@ int RunPrepare(const std::string& game) {
     }
     if (game.empty()) {
         std::printf("The game's files are not set up yet. Pick your disc image of Metroid: Other M (USA, R3OE01, "
-                    "revision 1).\n");
+                    "revision 0 or 1).\n");
         return 2;
     }
     progress(0.0f, "Checking your disc image");
@@ -2069,7 +2069,7 @@ int RuntimeMain(int argc, char** argv) {
         InitializeDataSections();
         if (!IsDataSectionsInitialized()) {
             throw std::runtime_error(std::string("The game can't start: ") + GameImageProblem() +
-                                     ". Set it up again from your disc image (USA, revision 1) on the start screen.");
+                                     ". Set it up again from your disc image (USA, revision 0 or 1) on the start screen.");
         }
         auto entry = ResolveEntry();
         InitializePersistentCpuContext();

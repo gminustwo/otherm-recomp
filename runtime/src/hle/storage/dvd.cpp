@@ -261,7 +261,7 @@ static bool IsDvdDataRoot(const fs::path& path) {
         details += HostPathText(path);
     }
     details += "\n\nSet [paths] dvd_root in Config.toml to your Metroid: Other M "
-               "(R3OE01 revision 0), extracted with Dolphin's Extract Entire Disc.";
+               "(R3OE01, revision 0 or 1), extracted with Dolphin's Extract Entire Disc.";
     FailDvd("dvd_root", "DVD data is unavailable", details);
 }
 

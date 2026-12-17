@@ -72,6 +72,13 @@ target_compile_definitions(otherm_runtime_common PRIVATE
 target_link_libraries(otherm_runtime_common PRIVATE
     aurora::gx aurora::pad aurora::si aurora::vi aurora::mtx)
 target_link_libraries(otherm_runtime_common PRIVATE otherm_platform otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls otherm::dav1d)
+# zstd (aurora fetches it for its shader cache): Setup reads an .rvz disc image itself (rvz_image.cpp). Its header
+# path and switch go on that one file, so nothing else recompiles for it; the products link the library.
+if(TARGET libzstd_static)
+    set_source_files_properties("${OTHERM_RUNTIME_SOURCE_DIR}/src/rvz_image.cpp" TARGET_DIRECTORY otherm_runtime_common
+        PROPERTIES INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:libzstd_static,INTERFACE_INCLUDE_DIRECTORIES>"
+                   COMPILE_DEFINITIONS OTHERM_HAVE_ZSTD=1 SKIP_UNITY_BUILD_INCLUSION ON)
+endif()
 if(OTHERM_PLATFORM_WINDOWS)
     # ole32/uuid: the first-start game folder picker (game_folder.cpp).
     target_link_libraries(otherm_runtime_common PRIVATE shell32 windowsapp ole32 uuid)
@@ -219,6 +226,9 @@ function(otherm_configure_product target)
     otherm_bound_translated_compiles(${target})
     target_link_libraries(${target} PRIVATE
         otherm_platform otherm_base_shared otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls otherm::dav1d)
+    if(TARGET libzstd_static)
+        target_link_libraries(${target} PRIVATE $<LINK_ONLY:libzstd_static>)
+    endif()
 
     target_link_libraries(${target} PRIVATE
         aurora::gx aurora::pad aurora::si aurora::vi aurora::mtx)
