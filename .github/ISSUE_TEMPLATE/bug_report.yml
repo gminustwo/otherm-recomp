@@ -55,7 +55,7 @@ body:
     attributes:
       label: Session log (required)
       description: |
-        **A bug report needs the log of the play session where the problem happened.** Every start of the game makes a new folder in `UserData/Logs`, named `base_<number>_pid<number>` (the first number counts seconds, so a later start has a bigger one), with the session's `console.log` inside. A later start never overwrites an earlier log, but it does add a newer folder: pick the folder of the session where the problem happened by its date and time, and drag its `console.log` into this box. Folders older than 4 days are deleted, so attach it soon.
+        **A bug report needs the log of the play session where the problem happened.** Every start of the game makes a new folder in `UserData/Logs`, named `base_<number>_pid<number>` (the first number counts seconds, so a later start has a bigger one), with the session's `console.log` inside. A later start never overwrites an earlier log, but it does add a newer folder: pick the folder of the session where the problem happened by its date and time, and drag its `console.log` into this box. Only the 10 newest folders are kept, so attach it soon.
         - **Steam Deck / Linux**: `UserData/Logs` in the folder that holds the AppImage
         - **Windows**: `UserData\Logs` next to `MetroidOtherM.exe`
         - **Android**: `Logs` in `Android/data/io.github.gminustwo.otherm/files` (connect the device to a PC over USB to copy it)
