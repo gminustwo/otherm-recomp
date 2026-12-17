@@ -252,7 +252,7 @@ have at hand:
   start of the game makes a new folder in `UserData/Logs`, named `base_<number>_pid<number>` (the first number counts
   seconds, so a later start has a bigger one), with that session's `console.log` inside. A later start never
   overwrites an earlier log, but it does add a newer folder: pick the one from the session where the problem
-  happened by its date and time, and drag its `console.log` into the issue. Folders older than 4 days are deleted, so
+  happened by its date and time, and drag its `console.log` into the issue. Only the 10 newest folders are kept, so
   attach it soon. It's in:
   - Steam Deck / Linux: `UserData/Logs` in the folder that holds the AppImage
   - Windows: `UserData\Logs` next to `MetroidOtherM.exe`
