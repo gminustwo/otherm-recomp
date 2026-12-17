@@ -47,7 +47,8 @@ them in place.
 - **Controls**: any controller through a Dolphin Wii Remote profile (`Metroid.ini`), rebinding from Options, rumble,
   the mouse as the Wii pointer, real Wii Remotes over Bluetooth. The game's button prompts show the buttons of the
   controller you use (Xbox, PlayStation or Nintendo), or your keys and mouse buttons; Options > Controls > Button
-  prompts picks one set for good, for a controller that reports itself as another kind.
+  prompts picks one set for good, for a controller that reports itself as another kind. Options > Controls > Missile
+  (none unless you set one) fires missiles in third person, with or without Other M Redux.
 - **Textures**: Dolphin-style texture packs, with optional prefetch.
 - **HD cutscenes**: upscaled copies of the game's cutscenes play in place of its 640x480 ones, at any resolution and
   frame rate (a 60 FPS copy plays at 60 FPS). Options > Mods downloads a ready-made set in 1080p, 1440p or 4K. See

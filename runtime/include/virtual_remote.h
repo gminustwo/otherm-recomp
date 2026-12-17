@@ -100,8 +100,8 @@ std::string PadInputsLabel(const std::vector<std::string>& inputs);
 // Options > Controls, the Save state, Load state and Fast-forward rows: a chord of gamepad inputs held together
 // (Config.toml [controller] expr_save_state / expr_load_state / expr_fast_forward, written as a Dolphin expression:
 // "`Back` & `Shoulder R`"). Save and load state have none unless set; fast-forward is the right stick click (GitHub #32).
-enum class PadHotkey : int { SaveState, LoadState, FastForward, Count };
-// "Save state", "Load state", "Fast-forward".
+enum class PadHotkey : int { SaveState, LoadState, FastForward, Missile, Count };
+// "Save state", "Load state", "Fast-forward", "Missile".
 const char* HotkeyName(PadHotkey hotkey);
 std::vector<std::string> HotkeyInputs(PadHotkey hotkey);
 // The chord as the pad in use labels it, "None" when there is none.
@@ -116,6 +116,8 @@ bool SetHotkey(PadHotkey hotkey, const std::vector<std::string>& inputs, std::st
 PadHotkey PollHotkeys(bool allowed);
 // Whether the fast-forward chord was held at the last PollHotkeys (every input, and no bigger chord around it).
 bool FastForwardHeld();
+// The Missile chord held now (Options > Controls; none unless set): held like fast-forward, not fired.
+bool MissileHeld();
 
 // Rumble (hle/input/wpad.cpp WPADControlMotor): the game switches the Wii Remote's motor on and off; while it is on,
 // player 1's gamepads (or the real Wii Remote on that channel) rumble at `percent` of a middling strength (0-200).
