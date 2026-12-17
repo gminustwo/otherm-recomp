@@ -83,8 +83,32 @@ void LogOnce(Site& site, uint64_t key, const char* text) {
         RT_LOGF(RT_TAG_MOD, "code at 0x%08X (%s): %s\n", site.address, site.what, text);
 }
 
+// The port's Missile control (SetThirdPersonMissile) over whatever is at a shot-type site, Redux's write or the game's.
+bool g_missileHeld = false;
+bool g_missileUsed = false;
+bool ApplyMissileControl(Site& site) {
+    if (!g_missileUsed || site.taps.empty() || site.taps[0] < 0) return false;
+    uint32_t value = 0;
+    switch (site.address) {
+    case 0x8054D998u: value = 6; break;
+    case 0x8054D9ACu: value = 5; break;
+    case 0x8054D9CCu: value = 4; break;
+    case 0x8054D9F4u: value = 4; break;
+    case 0x8054E368u:  // the stored shot type: 1, as Redux's "li r0, 1"
+        SetTap(site.taps[0], true, {TapMode::Constant, 1u});
+        site.on = true;
+        return true;
+    default: return false;
+    }
+    if (!g_missileHeld) return false;
+    SetTap(site.taps[0], true, {TapMode::Constant, value});
+    site.on = true;
+    return true;
+}
+
 // "li rD, N" over the instruction at a site whose tap gives rD after it (missiles in third person).
 void ApplyLi(Site& site) {
+    if (ApplyMissileControl(site)) return;
     const uint32_t word = site.current[0];
     const int tap = site.taps[0];
     if (word == site.original[0]) {
@@ -248,6 +272,23 @@ bool SetPortTap(uint32_t address, bool after, uint8_t gpr, bool on, uint32_t val
     const int id = FindTap(address, after, gpr);
     SetTap(id, on, {TapMode::Constant, value});
     return id >= 0;
+}
+
+void SetThirdPersonMissile(bool held) {
+    if (!g_codeSitesReady || (held == g_missileHeld && (!held || g_missileUsed))) return;
+    g_missileHeld = held;
+    if (held && !g_missileUsed) {
+        g_missileUsed = true;
+        RT_LOGF(RT_TAG_MOD, "missile control: first use; the stored shot type is 1 from now on, as with Other M Redux\n");
+    }
+    static int s_logged = 0;
+    if (s_logged < 20) {
+        ++s_logged;
+        RT_LOGF(RT_TAG_MOD, "missile control: %s (frame %u)\n", held ? "held: third-person shots are missiles" : "let go",
+                unsigned(VI_HLE_PresentedFrames()));
+    }
+    for (Site& site : g_codeSites)
+        if (site.apply == ApplyLi) site.apply(site);
 }
 
 std::string Describe() {

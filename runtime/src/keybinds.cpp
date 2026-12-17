@@ -72,10 +72,10 @@ std::mutex g_mutex;
 bool g_loaded = false;
 std::array<std::vector<SDL_Scancode>, kActionCount> g_codes;
 // Save / load state combos (Hotkey), and the keys of one completed, kept from Held() until each is let go.
-constexpr const char* kHotkeyKeys[kHotkeyCount] = {"save_state", "load_state", "fast_forward"};
-constexpr const char* kHotkeyNames[kHotkeyCount] = {"Save state", "Load state", "Fast-forward"};
+constexpr const char* kHotkeyKeys[kHotkeyCount] = {"save_state", "load_state", "fast_forward", "missile"};
+constexpr const char* kHotkeyNames[kHotkeyCount] = {"Save state", "Load state", "Fast-forward", "Missile"};
 const std::array<std::vector<SDL_Scancode>, kHotkeyCount> kHotkeyDefaults = {
-    {{SDL_SCANCODE_F5}, {SDL_SCANCODE_F9}, {SDL_SCANCODE_F}}};
+    {{SDL_SCANCODE_F5}, {SDL_SCANCODE_F9}, {SDL_SCANCODE_F}, {}}};
 std::array<std::vector<SDL_Scancode>, kHotkeyCount> g_hotkeys;
 std::vector<SDL_Scancode> g_hotkeyHeld;
 int g_capturing = -1;

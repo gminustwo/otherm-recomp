@@ -2541,6 +2541,13 @@ std::vector<OptRow> OptionsRows(int tab) {
         table("Fast-forward", chordCell(PadHotkey::FastForward, false), chordCell(PadHotkey::FastForward, true), chordHelp);
         table("Save state", chordCell(PadHotkey::SaveState, false), chordCell(PadHotkey::SaveState, true), chordHelp);
         table("Load state", chordCell(PadHotkey::LoadState, false), chordCell(PadHotkey::LoadState, true), chordHelp);
+        // Discussion #63: missiles in third person on a button of their own, none unless set (the layout stays as it is).
+        table("Missile", chordCell(PadHotkey::Missile, false), chordCell(PadHotkey::Missile, true),
+              g_optChordCapture >= 0 || !g_controlsStatus.empty()
+                  ? chordHelp
+                  : "Fires a missile in third person, as Other M Redux lets you (hold it to charge a Super Missile); "
+                    "first person keeps the game's own way. None unless set: pick a cell and hold a button or key "
+                    "that does nothing else for 5 seconds.");
 
         {
             static constexpr const char* kPromptNames[] = {"Automatic", "Xbox", "PlayStation", "Nintendo"};

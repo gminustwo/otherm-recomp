@@ -3,6 +3,7 @@
 #include "button_icons.h"
 #include "controller_gate.h"
 #include "display_settings.h"
+#include "code_patches.h"
 #include "hle_stubs.h"
 #include "input_bindings.h"
 #include "keybinds.h"
@@ -124,12 +125,13 @@ uint32_t g_profileGeneration = 0;  // counts profile loads
 
 // Save / load state chords (PadHotkey; Options > Controls), read from Config.toml on first use. Guarded by g_mutex.
 constexpr size_t kHotkeyCount = static_cast<size_t>(PadHotkey::Count);
-constexpr const char* kHotkeyKeys[kHotkeyCount] = {"expr_save_state", "expr_load_state", "expr_fast_forward"};
-constexpr const char* kHotkeyNames[kHotkeyCount] = {"Save state", "Load state", "Fast-forward"};
+constexpr const char* kHotkeyKeys[kHotkeyCount] = {"expr_save_state", "expr_load_state", "expr_fast_forward", "expr_missile"};
+constexpr const char* kHotkeyNames[kHotkeyCount] = {"Save state", "Load state", "Fast-forward", "Missile"};
 // A hotkey's chord until Options changes it (an empty expression in Config.toml is none): fast-forward's is the right
 // stick click, as before it could be changed.
-constexpr const char* kHotkeyDefaults[kHotkeyCount] = {"", "", "`Thumb R`"};
+constexpr const char* kHotkeyDefaults[kHotkeyCount] = {"", "", "`Thumb R`", ""};
 std::atomic<bool> g_fastForwardHeld{false};
+std::atomic<bool> g_missileHeld{false};  // the Missile chord (PollHotkeys)
 std::array<std::vector<std::string>, kHotkeyCount> g_hotkeys;
 bool g_hotkeysLoaded = false;
 uint32_t g_hotkeysGeneration = 0;  // counts changes to g_hotkeys (FilterHomeChord)
@@ -1276,6 +1278,7 @@ const char* HotkeyName(PadHotkey hotkey) {
 }
 
 bool FastForwardHeld() { return g_fastForwardHeld.load(std::memory_order_relaxed); }
+bool MissileHeld() { return g_missileHeld.load(std::memory_order_relaxed); }
 
 bool SetHotkey(PadHotkey hotkey, const std::vector<std::string>& inputs, std::string& error) {
     const size_t index = static_cast<size_t>(hotkey);
@@ -1334,6 +1337,7 @@ PadHotkey PollHotkeys(bool allowed) {
     if (std::all_of(chords.begin(), chords.end(), [](const std::vector<std::string>& c) { return c.empty(); })) {
         s_complete.fill(false);
         g_fastForwardHeld.store(false, std::memory_order_relaxed);
+        g_missileHeld.store(false, std::memory_order_relaxed);
         return PadHotkey::Count;
     }
     // While a device scan holds the controllers nothing fires, and what was complete stays so (no second firing after).
@@ -1357,11 +1361,13 @@ PadHotkey PollHotkeys(bool allowed) {
         return false;
     };
     constexpr size_t kFastForward = static_cast<size_t>(PadHotkey::FastForward);
+    constexpr size_t kMissile = static_cast<size_t>(PadHotkey::Missile);
     g_fastForwardHeld.store(complete[kFastForward] && !inside(kFastForward), std::memory_order_relaxed);
+    g_missileHeld.store(complete[kMissile] && !inside(kMissile), std::memory_order_relaxed);
     size_t fired = kHotkeyCount;
     for (size_t i = 0; i < kHotkeyCount; ++i) {
-        // Fast-forward is held (FastForwardHeld), not fired.
-        if (i != kFastForward && complete[i] && !s_complete[i] && allowed && !inside(i) &&
+        // Fast-forward and Missile are held (FastForwardHeld, MissileHeld), not fired.
+        if (i != kFastForward && i != kMissile && complete[i] && !s_complete[i] && allowed && !inside(i) &&
             (fired == kHotkeyCount || chords[i].size() > chords[fired].size()))
             fired = i;
         s_complete[i] = complete[i];
@@ -1606,6 +1612,15 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         } else {
             g_heldButtons.store(0, std::memory_order_relaxed);
         }
+    }
+    // Options > Controls > Missile (Discussion #63; none unless set): a missile in third person, as Other M Redux's are
+    // fired: the shot types rel_8054D73C picks become missiles (code_patches.cpp) and 1 goes down for the game, so
+    // holding it charges a Super Missile. Not while one of the game's menus is up, where 1 goes back.
+    if (chan == 0) {
+        const bool missile = !aurora_button_icon_marker(7) &&
+                             (MissileHeld() || Keybinds::HotkeyHeld(Keybinds::kMissile));
+        CodePatches::SetThirdPersonMissile(missile);
+        if (missile) intent.buttons |= kWpadOne;
     }
     // No InputBlocked() check here: frame_input.cpp / kpad.cpp blank the game's copy after that check.
     sample = {};

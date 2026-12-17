@@ -30,6 +30,11 @@ std::string Describe();
 // A tap the port drives itself, not a mod's rewrite (hle/otherm_bloom.cpp, hle/otherm_language.cpp): the tap at
 // `address` gives `value` while `on`, else the game's own value. False when project/code_taps.txt has no such tap.
 bool SetPortTap(uint32_t address, bool after, uint8_t gpr, bool on, uint32_t value);
+// Options > Controls > Missile (virtual_remote.cpp), every input read: while held, the shot types rel_8054D73C picks are
+// missiles, as Other M Redux makes them while B is held (its Gecko code: li r27, 6 / 5 / 4 / 4 at the four sites),
+// with Redux on or not. From the first use on, the stored shot type rel_8054E304 loads is 1, as Redux always has it,
+// so the next shot is not charged into a missile.
+void SetThirdPersonMissile(bool held);
 // OTHERM_SELFTEST: decoding "li" and the switch on and off at a site.
 bool SelfCheck();
 }  // namespace CodePatches

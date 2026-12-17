@@ -53,8 +53,8 @@ void ResetDefaults();
 // Config.toml [keyboard] save_state / load_state / fast_forward, the keys' SDL names joined by commas, "Left Ctrl,S";
 // "None" for none). F5, F9 and F unless changed. Once all of a combo's keys are held, Held() leaves them out until they
 // are let go. The same order as VirtualRemote::PadHotkey.
-enum Hotkey : int { kSaveState, kLoadState, kFastForward, kHotkeyCount };
-// "Save state", "Load state", "Fast-forward".
+enum Hotkey : int { kSaveState, kLoadState, kFastForward, kMissile, kHotkeyCount };
+// "Save state", "Load state", "Fast-forward", "Missile" (none unless set).
 const char* HotkeyName(int hotkey);
 // "Left Ctrl + S", or "None".
 std::string HotkeyLabel(int hotkey);
