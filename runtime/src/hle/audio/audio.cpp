@@ -40,6 +40,7 @@ constexpr uint32_t kAIDmaCallbackAddr = 0x80332290u;          // __AID_Callback
 // queue ran dry and overflowed about once a second (OTHERM_AUDIO_QUEUE_TRACE, NOTES.md 2026-11-23).
 constexpr int kMaxBlocksPerTick = 8;
 
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 struct AIDmaState {
     std::mutex mutex;
     uint32_t startAddr = 0;
@@ -61,6 +62,7 @@ struct AIDmaState {
 };
 
 AIDmaState g_ai{};
+// } save-state format
 void PublishAiRegisters();
 
 // Audio degradation is invisible to the player except as silence, so every
@@ -885,6 +887,7 @@ void Audio_HLE_PollDeferred()
 }
 
 // Save states: the AI DMA registers and the deterministic block timer.
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 void AI_HLE_SaveState(SaveState::Writer& out)
 {
     std::lock_guard<std::mutex> lock(g_ai.mutex);
@@ -914,3 +917,4 @@ void AI_HLE_LoadState(SaveState::Reader& in)
     in.Pod(g_ai.detBlockDueTicks);
     in.Pod(g_ai.tickActive);
 }
+// } save-state format

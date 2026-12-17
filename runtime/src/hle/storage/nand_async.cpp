@@ -10,16 +10,19 @@
 // Guest callback dispatch: host NAND work completes synchronously, so an "async" call just
 // queues its guest completion callback here and an HLE pump dispatches it later.
 
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 struct PendingNandCallback {
     uint32_t callbackPtr = 0;
     int32_t result = 0;
     uint32_t commandBlock = 0;
 };
+// } save-state format
 
 static std::mutex g_pendingNandCallbackMutex;
 static std::deque<PendingNandCallback> g_pendingNandCallbacks;
 
 // Save states: completions queued for the guest and not yet run.
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 void NAND_HLE_SaveAsyncState(SaveState::Writer& out) {
     std::lock_guard<std::mutex> lock(g_pendingNandCallbackMutex);
     out.Pod(uint32_t(g_pendingNandCallbacks.size()));
@@ -31,6 +34,7 @@ void NAND_HLE_LoadAsyncState(SaveState::Reader& in) {
     g_pendingNandCallbacks.clear();
     for (uint32_t i = 0, n = in.Get<uint32_t>(); i < n && in.Ok(); ++i) g_pendingNandCallbacks.push_back(in.Get<PendingNandCallback>());
 }
+// } save-state format
 
 static void DispatchNandCallback(CpuContext* cpu, uint32_t callbackPtr, int32_t result, uint32_t commandBlock) {
     if (callbackPtr == 0) {

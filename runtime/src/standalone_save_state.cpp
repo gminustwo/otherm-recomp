@@ -12,8 +12,8 @@
 // whole file first, then replaces guest memory and HLE state, and rebuilds every guest fiber from a
 // helper context (the idling fiber cannot destroy itself); the restored running thread continues in the
 // idle loop and the others when they are next switched to. States resume translated code at its call
-// sites, so they load only into the engine build that wrote them: the file carries a hash of the engine
-// module.
+// sites, so the file carries the state fingerprint (BuildId below) and loads only into a build with the same
+// one: across updates that leave the translated code and the state's layout alone, not across others.
 //
 // OTHERM_STATE_PROBE=<retraces> (bring-up) describes every thread's chain at that interval and logs the
 // functions a capture would still need to be resumable, without saving anything. OTHERM_STATE_AT=
@@ -57,11 +57,13 @@ extern "C" void aurora_invalidate_textures();  // aurora gx.cpp
 
 namespace StandaloneState {
 
+extern const uint64_t kStateFingerprint;  // state_fingerprint.cpp (generated)
 std::atomic<bool> g_armed{false};
 uint32_t g_idlePasses = 0;
 
 namespace {
-constexpr uint32_t kMagic = SaveState::Tag("OTMS"), kVersion = 1;
+// Version 1 (up to v1.0.5): the same header, with a hash of the engine module's code where the fingerprint is now.
+constexpr uint32_t kMagic = SaveState::Tag("OTMS"), kVersion = 2;
 constexpr uint32_t kMem1Base = 0x80000000u, kMem2Base = 0x90000000u;
 constexpr uint32_t kLockedCacheBase = 0xE0000000u, kLockedCacheSize = 16 * 1024;
 constexpr uint32_t kBootRoot = 0x80006310u;  // __start: the root of the boot thread's chain
@@ -129,64 +131,11 @@ bool ReadWholeFile(const std::filesystem::path& path, Bytes& out) {
 #endif
 }
 
-// The engine build: a hash of the code sections of the module this code is in, read from the file on disk
-// (unrelocated, so where Windows loads it does not matter). Only code: the build relinks the engine for its
-// resources every time, which changes the rest of the file but not what a state resumes into. Elsewhere,
-// the compile time of this file.
-uint64_t BuildId() {
-    static const uint64_t id = [] {
-        uint64_t hash = 0xCBF29CE484222325ull;
-        auto mixWord = [&](uint64_t w) {
-            hash = (hash ^ w) * 0x100000001B3ull;
-            hash ^= hash >> 29;
-        };
-#if defined(_WIN32)
-        HMODULE module = nullptr;
-        wchar_t path[MAX_PATH] = {};
-        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               reinterpret_cast<LPCWSTR>(&RequestSave), &module) &&
-            GetModuleFileNameW(module, path, MAX_PATH)) {
-            std::vector<char> image;
-            ReadWholeFile(std::filesystem::path(path), image);
-            auto read32 = [&](size_t at) -> uint32_t {
-                uint32_t v = 0;
-                if (at + 4 <= image.size()) std::memcpy(&v, image.data() + at, 4);
-                return v;
-            };
-            auto read16 = [&](size_t at) -> uint16_t {
-                uint16_t v = 0;
-                if (at + 2 <= image.size()) std::memcpy(&v, image.data() + at, 2);
-                return v;
-            };
-            const size_t nt = read32(0x3C);
-            if (read32(nt) == 0x00004550u) {  // "PE\0\0"
-                const uint16_t sections = read16(nt + 6);
-                const uint16_t optionalSize = read16(nt + 20);
-                size_t table = nt + 24 + optionalSize;
-                bool hashed = false;
-                for (uint16_t i = 0; i < sections; ++i, table += 40) {
-                    const uint32_t characteristics = read32(table + 36);
-                    if (!(characteristics & 0x00000020u)) continue;  // IMAGE_SCN_CNT_CODE
-                    const size_t raw = read32(table + 20), rawSize = read32(table + 16);
-                    if (raw + rawSize > image.size()) continue;
-                    for (size_t at = raw; at + 8 <= raw + rawSize; at += 8) {
-                        uint64_t w;
-                        std::memcpy(&w, image.data() + at, 8);
-                        mixWord(w);
-                    }
-                    mixWord(rawSize);
-                    hashed = true;
-                }
-                if (hashed) return hash;
-            }
-        }
-#endif
-        const char stamp[] = __DATE__ " " __TIME__;
-        for (const char c : stamp) mixWord(static_cast<uint8_t>(c));
-        return hash;
-    }();
-    return id;
-}
+// The state fingerprint (runtime/cmake/StateFingerprint.cmake, compiled into state_fingerprint.cpp): a hash of the
+// translated game code, the files that define a state's layout and how it resumes, and the HLE modules' marked
+// serializers. A state loads in any build with the same fingerprint, so it survives updates that change only the rest
+// of the port, and in no other: different translated code or a changed layout would resume into the wrong places.
+uint64_t BuildId() { return kStateFingerprint; }
 
 struct Continuations {
     std::vector<SaveState::ThreadContinuation> threads;
@@ -468,8 +417,8 @@ void Save() {
         return;
     }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
-    RT_LOGF(RT_TAG_RUNTIME, "[state] captured %zu threads, %zu bytes in %.1f ms\n", continuations.threads.size(),
-            bytes->size(), ms);
+    RT_LOGF(RT_TAG_RUNTIME, "[state] captured %zu threads, %zu bytes in %.1f ms (fingerprint %016llX)\n",
+            continuations.threads.size(), bytes->size(), ms, static_cast<unsigned long long>(BuildId()));
     g_writing.store(true);
     std::filesystem::path path = StatePath();
     if (!g_nextSaveName.empty()) {
@@ -572,17 +521,19 @@ void Load() {
     }
     // Check every section before touching the running guest.
     SaveState::Reader in(load->bytes.data(), load->bytes.size());
-    const bool header = in.Get<uint32_t>() == kMagic && in.Get<uint32_t>() == kVersion;
+    const uint32_t magic = in.Get<uint32_t>(), version = in.Get<uint32_t>();
     const uint64_t build = in.Get<uint64_t>();
-    if (!header || !in.Ok()) {
+    if (magic != kMagic || !in.Ok()) {
         SetNotice("Couldn't load the state: not a Metroid: Other M state");
         return;
     }
-    // OTHERM_STATE_ANY_BUILD=1 (bring-up only): load a state from another build, e.g. after a diagnostics-only
-    // rebuild that left the translated code alone. A real change of the translation makes such a load crash.
+    // OTHERM_STATE_ANY_BUILD=1 (bring-up and tests only): load a state from another build, version 1 included (the
+    // header is the same). A real change of the translation or of the state's layout makes such a load crash.
     static const bool anyBuild = std::getenv("OTHERM_STATE_ANY_BUILD") != nullptr;
-    if (build != BuildId() && !anyBuild) {
-        SetNotice("Couldn't load the state: it was saved by a different build of the game");
+    if (!anyBuild && (version != kVersion || build != BuildId())) {
+        RT_LOGF(RT_TAG_RUNTIME, "[state] the state's fingerprint is %016llX (format %u), this build's %016llX (format %u)\n",
+                static_cast<unsigned long long>(build), version, static_cast<unsigned long long>(BuildId()), kVersion);
+        SetNotice("Couldn't load the state: it was made by another version of Other M Recompiled");
         return;
     }
     SaveState::Reader threads = in.Section(SaveState::Tag("THRD"));
@@ -700,6 +651,12 @@ std::filesystem::path QuickSlotPath() { return StatePath(); }
 std::string Notice() {
     std::lock_guard lock(g_noticeMutex);
     return std::chrono::steady_clock::now() < g_noticeUntil ? g_notice : std::string();
+}
+
+std::string FingerprintText() {
+    char text[17];
+    std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(BuildId()));
+    return text;
 }
 
 }  // namespace StandaloneState

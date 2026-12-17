@@ -168,6 +168,7 @@ extern "C" void aurora_gx_get_object_ids(uint32_t* tex, uint32_t* tlut);
 extern "C" void aurora_gx_set_object_ids(uint32_t tex, uint32_t tlut);
 
 // Aurora's texture/TLUT object id counters.
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 void GX_HLE_SaveObjectIds(SaveState::Writer& out) {
     uint32_t tex = 0, tlut = 0;
     aurora_gx_get_object_ids(&tex, &tlut);
@@ -179,6 +180,7 @@ void GX_HLE_LoadObjectIds(SaveState::Reader& in) {
     const uint32_t tex = in.Get<uint32_t>(), tlut = in.Get<uint32_t>();
     if (in.Ok()) aurora_gx_set_object_ids(tex, tlut);
 }
+// } save-state format
 
 // ============================================================================
 // Flush

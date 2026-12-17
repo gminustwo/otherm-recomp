@@ -12,6 +12,10 @@ void Start();               // the background check, once (does nothing without 
 State GetState();
 std::string Current();      // "v1.0.5", empty for a development build
 std::string Latest();       // the newer release's tag while State::Available
+// Whether this version's save states load in that release: its notes give its state fingerprint ("save-states:
+// <hex>", standalone_save_state.h); Unknown when they don't (releases before v1.0.6).
+enum class StatesAfterUpdate { Unknown, Load, DontLoad };
+StatesAfterUpdate LatestStates();
 void Install();             // download in the background; on success the game quits into the update script
 bool CheckEnabled();
 void SetCheckEnabled(bool on);

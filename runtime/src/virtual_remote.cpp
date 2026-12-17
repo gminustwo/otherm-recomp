@@ -85,11 +85,13 @@ struct Intent {
     float move[2] = {};
 };
 
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 struct Motion {
     int shakeFrame = kShakeFrames;  // the flick's next frame; kShakeFrames = at rest
     float pitch = 0.0f;
     float roll = 0.0f;
 };
+// } save-state format
 
 // Written by the Android UI thread (SetTouchState), read on the guest thread. The *SinceRead
 // latches keep a press shorter than one 60 Hz input read (a quick tap) visible for one read.
@@ -112,7 +114,9 @@ bool g_keyboardOnAPort = false;
 // ProfileIntent clears it on a pad press). g_padStyle: the pad's style for PadStyle().
 bool g_keyboardLast = false;
 std::atomic<int> g_padStyle{-1};
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 std::array<Motion, PAD_MAX_CONTROLLERS> g_motion{};
+// } save-state format
 std::array<bool, PAD_MAX_CONTROLLERS> g_announced{};
 WiimoteProfile::Profile g_profile;
 std::filesystem::path g_profilePath;  // the file LoadProfileLocked read; empty: the built-in copy
@@ -1644,6 +1648,7 @@ void MoveDirection(float& x, float& y) {
 }
 
 // Save states: the per-port shake and attitude (the rest is read live from the pads each frame).
+// save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 void SaveState(::SaveState::Writer& out) {
     std::lock_guard<std::mutex> lock(g_mutex);
     out.Pod(g_motion);
@@ -1652,4 +1657,5 @@ void LoadState(::SaveState::Reader& in) {
     std::lock_guard<std::mutex> lock(g_mutex);
     in.Pod(g_motion);
 }
+// } save-state format
 } // namespace VirtualRemote

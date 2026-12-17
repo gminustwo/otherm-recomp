@@ -37,4 +37,8 @@ std::filesystem::path QuickSlotPath();
 // still shown; empty otherwise.
 std::string Notice();
 
+// The state fingerprint as 16 lowercase hex digits: states load only in a build with the same one. A release's notes
+// carry it as "save-states: <hex>" (build/state_fingerprint.txt), which the updater compares with this.
+std::string FingerprintText();
+
 }  // namespace StandaloneState
