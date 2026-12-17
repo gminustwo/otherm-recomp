@@ -6,7 +6,8 @@
 #include <vector>
 
 // The player's own copy of Metroid: Other M (USA, R3OE01, revision 1): its files unpacked from the player's disc image
-// into <game folder>/Disc/DATA, or a folder Dolphin's "Extract Entire Disc" made (files/ and sys/). The start screen
+// by the player's own Dolphin (DolphinTool) into <game folder>/Disc/DATA, or a folder Dolphin's "Extract Entire Disc"
+// made (files/ and sys/). The port carries no console key, so it never opens a Wii disc image itself. The start screen
 // (settings_overlay.cpp, the launcher) sets it up through this; nothing here asks the player anything.
 namespace GameFolder {
 
@@ -28,13 +29,17 @@ bool Ready();
 // For the start screen: where the game's files are, or what is missing.
 std::string Describe();
 
-// A disc image by its name: .iso, .ciso and .wbfs (read here), .rvz, .wia and .gcz (through nodtool beside the
-// program).
+// A disc image by its name: .rvz, .iso, .wia, .gcz, .ciso or .wbfs (read by DolphinTool).
 bool IsImage(const std::filesystem::path& path);
-// What a folder the player points at holds: an extracted game (Find), and the disc images in it, largest first.
+// Whether the player's DolphinTool was found (the Dolphin folder picked, DOLPHIN_DIR, PATH, the usual install
+// places, a Flathub Dolphin on Linux).
+bool HasDolphinTool();
+// What a folder the player points at holds: an extracted game (Find), the disc images in it, largest first, and
+// DolphinTool when the folder is Dolphin's.
 struct FolderContents {
     std::filesystem::path extracted;
     std::vector<std::filesystem::path> images;
+    std::filesystem::path dolphinTool;
 };
 FolderContents Scan(const std::filesystem::path& folder);
 
@@ -42,8 +47,8 @@ FolderContents Scan(const std::filesystem::path& folder);
 // <game folder>/Disc/DATA (a few minutes), an extracted game folder is used where it is. Progress() reports it.
 void StartSetUp(const std::filesystem::path& source);
 #if defined(__ANDROID__)
-// Android: sets the game up from the document the system's file picker returned (AndroidBridge::TakePickedDisc), read
-// through nod (every image format); `name` is its display name.
+// Android: the document the system's file picker returned (AndroidBridge::TakePickedDisc). The app can't read a disc
+// image (no console key): this explains how to bring the game's files over from a PC instead.
 void StartSetUpFromDocument(const std::string& uri, const std::string& name);
 #endif
 struct SetUpStatus {

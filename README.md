@@ -12,6 +12,11 @@ runtime: the game's own code runs natively, with the Wii's graphics, sound and c
 **No game data is included**: you need your own disc image of the USA release (`R3OE01`, revision 1). The downloads
 contain the game's code in recompiled form, none of its data; the game's files are read from your disc image.
 
+Setting the game up also needs **[Dolphin](https://dolphin-emu.org/download/)** (free). The port carries no console
+key, so it can't open a Wii disc image itself: your own Dolphin reads it, once, and the game's files go into the
+port's folder. Without Dolphin on that computer, extract the game with Dolphin elsewhere (right-click the game >
+Properties > Filesystem > right-click the disc > **Extract Entire Disc**) and point the start screen at that folder.
+
 Downloads for Windows (a zip), Linux / the Steam Deck (an AppImage), Android (an APK) and Macs with Apple
 silicon (an app) are on the
 [Releases](https://github.com/gminustwo/otherm-recomp/releases) page; the game offers new versions itself and installs
@@ -120,9 +125,11 @@ as it wouldn't match the mod's picture; only a copy in that mod's own `movies` f
    [Releases](https://github.com/gminustwo/otherm-recomp/releases) and unpack it into a folder of its own, for
    example `C:\Games\OtherM` (the zip holds one folder, `OtherMRecompiled`).
 2. Start `MetroidOtherM.exe`. Pick **Play** (or **Game files**) and point it at the folder that holds your disc image:
-   `.rvz`, `.iso`, `.wia`, `.gcz`, `.ciso` or `.wbfs`, any name. **Use this folder** sets the game up from the image
-   into `Disc\DATA` in the game's folder, once (a few minutes, with a progress bar; about 7.5 GB). Afterwards you can
-   delete the image.
+   `.rvz`, `.iso`, `.wia`, `.gcz`, `.ciso` or `.wbfs`, any name. **Use this folder** has Dolphin's `DolphinTool` set
+   the game up from the image into `Disc\DATA` in the game's folder, once (a few minutes, with a progress bar; about
+   7.5 GB). Afterwards you can delete the image. DolphinTool is found where Dolphin is usually installed; if yours is
+   elsewhere, browse to Dolphin's folder first and pick **Use this Dolphin**. A folder Dolphin's Extract Entire Disc
+   made works too.
 3. To play from Steam (for Steam Input), add `MetroidOtherM.exe` as a Non-Steam Game.
 
 Everything the game writes stays in its folder: `UserData\` (saves, settings, save states, logs, mods) and
@@ -139,9 +146,10 @@ Everything the game writes stays in its folder: `UserData\` (saves, settings, sa
    AppImage. Then it starts from Game Mode like any other game.
 4. Start it. The start screen comes up first. Pick **Play** (or **Game files**) and point it at the folder that holds
    your disc image: `.rvz`, `.iso`, `.wia`, `.gcz`, `.ciso` or `.wbfs`, any name, on the internal drive or an SD
-   card. **Use this folder** sets the game up from the image into `Disc/DATA` beside the AppImage, once (a few
-   minutes, with a progress bar; about 7.5 GB). Afterwards you can delete the image. A disc image in the AppImage's
-   own folder is offered right away.
+   card. **Use this folder** has Dolphin set the game up from the image into `Disc/DATA` beside the AppImage, once (a
+   few minutes, with a progress bar; about 7.5 GB). Afterwards you can delete the image. Dolphin from Discover
+   (Flathub, which EmuDeck installs too) or your distribution's package is found by itself. A folder Dolphin's
+   Extract Entire Disc made works too.
 
 Everything the game writes stays in that folder: `UserData/` (saves, settings, save states, logs) and `Metroid.ini`
 (your controller layout, once you change it in Options > Controls). Moving the folder keeps all of it.
@@ -158,9 +166,12 @@ USB): there are no touch controls.
 1. Download `OtherMRecompiled-<version>-android-arm64.apk` from
    [Releases](https://github.com/gminustwo/otherm-recomp/releases) and open it. The first time, Android asks you to
    allow installing apps from your browser or file manager.
-2. Start Other M Recompiled. Pick **Play** (or **Game files**) and choose your disc image in Android's file picker:
-   `.rvz`, `.iso`, `.wia`, `.gcz`, `.ciso` or `.wbfs`, on the device, an SD card or a USB drive. The game sets itself
-   up from it, once (a few minutes, with a progress bar; about 7.5 GB free). Afterwards you can delete the image.
+2. On a PC, extract the game with [Dolphin](https://dolphin-emu.org/download/): right-click the game > Properties >
+   Filesystem > right-click the disc > **Extract Entire Disc**. The app can't read a disc image itself (it carries
+   no console key).
+3. Connect the device to the PC over USB and copy the extracted `DATA` folder (about 7.5 GB) to
+   `Android/data/io.github.gminustwo.otherm/files/Disc/DATA` on it, then start Other M Recompiled: it finds the game
+   there.
 
 Everything the game writes is in its folder on the device's storage, `Android/data/io.github.gminustwo.otherm/files`:
 saves, settings (`Config.toml`), save states, logs, mods, `Metroid.ini` and the game's files (`Disc/DATA`). Android's
@@ -178,8 +189,9 @@ For Macs with Apple silicon (M1 or later), macOS 12 or newer.
 3. The app is not notarized by Apple, so the first start is refused. Open System Settings > Privacy & Security, scroll
    down to "Other M Recompiled was blocked" and click **Open Anyway**. Later starts open normally.
 4. Pick **Play** (or **Game files**) on the start screen and point it at the folder that holds your disc image:
-   `.rvz`, `.iso`, `.wia`, `.gcz`, `.ciso` or `.wbfs`, any name. **Use this folder** sets the game up from it, once
-   (a few minutes, with a progress bar; about 7.5 GB). Afterwards you can delete the image.
+   `.rvz`, `.iso`, `.wia`, `.gcz`, `.ciso` or `.wbfs`, any name. **Use this folder** has Dolphin (in Applications)
+   set the game up from it, once (a few minutes, with a progress bar; about 7.5 GB). Afterwards you can delete the
+   image. A folder Dolphin's Extract Entire Disc made works too.
 
 On a Mac everything the game writes goes to `~/Library/Application Support/OtherMRecompiled` (in Finder: Go > Go to
 Folder): saves, settings, save states, logs, mods, `Metroid.ini` and the `Disc/DATA` set up from your disc image.
@@ -300,20 +312,19 @@ bash tools/build-linux.sh                      # compiles the translated game wi
 bash tools/package-linux.sh --version v0.1.0   # dist/OtherMRecompiled-v0.1.0-x86_64.AppImage
 ```
 
-`package-linux.sh` needs `mksquashfs`, `patchelf` and `curl`; it downloads the AppImage runtime and `nodtool` once.
+`package-linux.sh` needs `mksquashfs`, `patchelf` and `curl`; it downloads the AppImage runtime once.
 
 ### Android
 
 After the Windows translation above, on Windows with the Android SDK (an NDK, build-tools and
-`platforms;android-35`), a JDK 17 or newer and Rust (`rustup`):
+`platforms;android-35`) and a JDK 17 or newer:
 
 ```powershell
 # dist\OtherMRecompiled-v1.0.0-android-arm64.apk:
 powershell -ExecutionPolicy Bypass -File tools\build-android.ps1 -Version v1.0.0
 ```
 
-It builds nod's C library once (the app reads disc images with it), compiles the game with the NDK into
-`build-android\`, then packs and signs the APK. The signing key is made on first use as
+It compiles the game with the NDK into `build-android\`, then packs and signs the APK. The signing key is made on first use as
 `%USERPROFILE%\.android\otherm-release.jks`, its password beside it: keep both, since Android installs an update only
 over an app signed with the same key.
 
@@ -327,7 +338,6 @@ bash tools/build-macos.sh                      # compiles the translated game wi
 bash tools/package-macos.sh --version v1.0.0   # dist/OtherMRecompiled-v1.0.0-macos-arm64.zip (ad-hoc signed app)
 ```
 
-`package-macos.sh` downloads `nodtool` once.
 
 | Folder | What it is |
 |---|---|
@@ -344,9 +354,8 @@ bash tools/package-macos.sh --version v1.0.0   # dist/OtherMRecompiled-v1.0.0-ma
   runtime this port's own are built on
 - **Aurora** by Luke Street, MIT; Dawn, SDL3 and the other components in
   [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)
-- **[nod](https://github.com/encounter/nod)** by Luke Street (`nodtool`, which reads `.rvz` / `.wia` / `.gcz` images
-  for the start screen's set-up; on Android its C library reads every image format), MIT / Apache-2.0
-- **Dolphin Emulator**: DolphinTool and the signature database used to name SDK functions, GPL-2.0-or-later
+- **[Dolphin Emulator](https://dolphin-emu.org)**: the player's own DolphinTool reads the disc image for the start
+  screen's set-up; its signature database named SDK functions, GPL-2.0-or-later
 
 ## License
 

@@ -73,7 +73,6 @@
 #include "mod_runtime.h"
 #include "mod_install.h"
 #include "hd_movie.h"
-#include "disc_image.h"
 #include "abi_bridge.h"
 #include "guest_flat_memory.h"
 #include "gx_guest_write.h"
@@ -1819,20 +1818,20 @@ int RuntimeMain(int argc, char** argv) {
             const bool languages = OthermLanguageSelfCheck();
             RT_LOGF(RT_TAG_RUNTIME, "selftest: languages %s\n", languages ? "ok" : "FAILED");
             ok = ok && languages;
-            if (const char* image = std::getenv("OTHERM_SELFTEST_IMAGE")) {  // a disc image: what the first-run setup sees
-                DiscImage::Info info;
-                std::string error;
-                const bool usable = DiscImage::Probe(RuntimeConfigFile::PathFromUtf8(image), info, error);
-                RT_LOGF(RT_TAG_RUNTIME, "selftest: image %s: %s\n", image, usable ? (info.id + " rev " + std::to_string(info.revision)).c_str() : error.c_str());
-                ok = ok && usable;
-                // OTHERM_SELFTEST_EXTRACT=<folder>: also extract it there, as the first-run setup does (no window).
-                if (const char* extractTo = std::getenv("OTHERM_SELFTEST_EXTRACT"); usable && extractTo) {
-                    int files = 0;
-                    const bool extracted = DiscImage::Extract(RuntimeConfigFile::PathFromUtf8(image), RuntimeConfigFile::PathFromUtf8(extractTo),
-                                                              [&](int done, int) { files = done; }, error);
-                    RT_LOGF(RT_TAG_RUNTIME, "selftest: extract: %s (%d files)\n", extracted ? "ok" : error.c_str(), files);
-                    ok = ok && extracted;
+            // Disc images are read by the player's own DolphinTool (game_folder.cpp): whether it is found here.
+            RT_LOGF(RT_TAG_RUNTIME, "selftest: DolphinTool %s\n", GameFolder::HasDolphinTool() ? "found" : "not found");
+            // OTHERM_SELFTEST_IMAGE=<disc image or extracted folder>: the start screen's set-up from it, into this
+            // program's Disc/DATA (no window).
+            if (const char* image = std::getenv("OTHERM_SELFTEST_IMAGE"); image != nullptr && *image) {
+                GameFolder::StartSetUp(RuntimeConfigFile::PathFromUtf8(image));
+                GameFolder::SetUpStatus status = GameFolder::Progress();
+                while (status.running) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                    status = GameFolder::Progress();
                 }
+                RT_LOGF(RT_TAG_RUNTIME, "selftest: set-up %s after %.0f s: %s\n", status.ok ? "ok" : "FAILED",
+                        status.seconds, status.message.c_str());
+                ok = ok && status.ok;
             }
             SetRuntimeExitCodeImpl(ok ? 0 : 7);
             ShutdownProcessTranscript();

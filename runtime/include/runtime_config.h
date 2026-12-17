@@ -257,7 +257,7 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
     }
 #elif defined(__APPLE__)
     // A macOS .app keeps its program in Contents/MacOS and the program's own files (dsp_coef.bin, wii_bootstrap,
-    // startup, nodtool, ...) in Contents/Resources, which is also what SDL_GetBasePath answers there: that folder is
+    // startup, ...) in Contents/Resources, which is also what SDL_GetBasePath answers there: that folder is
     // returned, so every "beside the program" lookup finds them (tools/package-macos.sh). A bare executable in a build
     // folder keeps its own folder.
     auto directory = RuntimePlatform::ExecutableDirectory();
