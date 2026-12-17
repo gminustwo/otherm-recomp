@@ -127,7 +127,15 @@ otherm_apply_common_compile_options(otherm_runtime_common)
 # Save states' fingerprint (cmake/StateFingerprint.cmake says what it covers): recomputed whenever one of its inputs
 # changes, written to state_fingerprint.cpp (compiled in) and state_fingerprint.txt (for a release's notes).
 set(OTHERM_REPO_DIR "${OTHERM_RUNTIME_SOURCE_DIR}/..")
-file(GLOB OTHERM_SHARD_HEADERS CONFIGURE_DEPENDS "${OTHERM_TRANSLATED_SHARD_ROOT}/*/*.h")
+# Each listed shard's own traits header, not every header in the folder: a copy of generated/ unpacked over an older one
+# keeps that translation's shards beside (the Mac's had 153 for 72), and they would change the fingerprint.
+set(OTHERM_SHARD_HEADERS "")
+foreach(shard IN LISTS OTHERM_BASE_COMMON_SHARDS)
+    string(REGEX REPLACE "\\.cpp$" "_traits.h" traits "${shard}")
+    if(EXISTS "${traits}")
+        list(APPEND OTHERM_SHARD_HEADERS "${traits}")
+    endif()
+endforeach()
 set(state_inputs "")
 set(state_depends "")
 foreach(path IN LISTS OTHERM_BASE_COMMON_SHARDS OTHERM_BASE_REGISTRATION_SOURCES OTHERM_SHARD_HEADERS)
