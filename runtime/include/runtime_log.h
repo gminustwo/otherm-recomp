@@ -25,6 +25,10 @@
 #define RT_TAG_RIIVOLUTION "riivolution"
 #define RT_TAG_VI "vi"
 
+// The session log's last line ("session ended after 1 h 02 min 03 s: <how>"), once per run, then a wait until the
+// log file has everything written before it (main.cpp). Every way out of the process calls it.
+void EndSessionLog(const char* how);
+
 // Stream form:  RT_LOG(RT_TAG_OS) << "OSCreateThread failed" << std::endl;
 #define RT_LOG(tag) (std::cerr << "[" tag "] ")
 

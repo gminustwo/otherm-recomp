@@ -1259,6 +1259,18 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         return;
     }
     GuestProfiler::OnFramePresented();
+    // OTHERM_TEST_FREEZE=<presented frame>:<ms> (tests): the game thread stops that long at that frame, as in a freeze.
+    static const std::pair<uint32_t, uint32_t> testFreeze = [] {
+        const char* v = std::getenv("OTHERM_TEST_FREEZE");
+        uint32_t frame = 0, ms = 0;
+        if (v != nullptr && std::sscanf(v, "%u:%u", &frame, &ms) == 2) return std::make_pair(frame, ms);
+        return std::make_pair(0u, 0u);
+    }();
+    static uint32_t testPresented = 0;
+    if (testFreeze.first != 0 && ++testPresented == testFreeze.first) {
+        RT_LOGF(RT_TAG_VI, "[test] freezing the game thread for %u ms (OTHERM_TEST_FREEZE)\n", testFreeze.second);
+        std::this_thread::sleep_for(std::chrono::milliseconds(testFreeze.second));
+    }
     static FrameTimes times;
     const Clock::time_point presentStart = Clock::now();
     const auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
