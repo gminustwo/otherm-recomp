@@ -315,9 +315,8 @@ void SystemBridge::Initialize() {
 
     SeedLowMemDefaults(memoryConfig);
 
-    // Initialize from the embedded DOL/REL data sections. This provides the
-    // initial memory state for .data, .rodata, .sdata, etc.
-    RT_LOG(RT_TAG_RUNTIME) << "Initializing data sections from embedded DOL/REL data" << std::endl;
+    // The game's main program from the player's own files (game_image.cpp): its code, .data, .rodata, .sdata ... When
+    // the game is not set up yet, main.cpp loads it once Setup has run on the start screen.
     InitializeDataSections();
 
     // __start -> __init_user -> __init_cpp runs the game's own .ctors at 0x8020B3C0.

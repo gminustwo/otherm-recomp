@@ -107,6 +107,9 @@
 extern std::atomic_bool g_auroraFrameActive;
 extern std::atomic_bool g_gamePausedForMenu;  // vi.cpp RunPausedFrames: Options holds the game
 extern "C" int g_gxFrameCount;
+extern "C" void InitializeDataSections();  // game_image.cpp
+extern "C" bool IsDataSectionsInitialized();
+extern "C" const char* GameImageProblem();
 extern "C" const char* DVDResolveHostPathForTest(const char* dvdPath);
 bool OS_HLE_InterruptsEnabled() noexcept;
 void OthermBloomApply();  // hle/otherm_bloom.cpp: Options > Display > Bloom's code tap
@@ -2063,6 +2066,12 @@ int RuntimeMain(int argc, char** argv) {
 
         // The controller's button prompts, drawn from the disc when missing or drawn for other bindings (a worker).
         ButtonIcons::Refresh();
+        // The main program from the player's files (game_image.cpp): in memory already unless Setup ran just now.
+        InitializeDataSections();
+        if (!IsDataSectionsInitialized()) {
+            throw std::runtime_error(std::string("The game can't start: ") + GameImageProblem() +
+                                     ". Set it up again from your disc image (USA, revision 1) on the start screen.");
+        }
         auto entry = ResolveEntry();
         InitializePersistentCpuContext();
         auto& cpu = GetPersistentCpuContext();
