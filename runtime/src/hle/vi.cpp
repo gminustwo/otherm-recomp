@@ -64,7 +64,8 @@ void OthermAreaFrame();      // hle/otherm_area.cpp: where the player is ([area]
 
 // Forward declaration for OSWakeupThread - used to wake threads on VI retrace queue
 extern "C" void OSWakeupThread_HLE_801139d0(CpuContext* ctx);
-uint64_t PPC_ReadGuestTimeBase();          // ppc_helpers.cpp
+uint64_t PPC_ReadGuestTimeBase();
+uint64_t PPC_NoteRetraceTimeBase();  // ppc_helpers.cpp: the time base held during a stall          // ppc_helpers.cpp
 void PPC_SetGuestTimeBase(uint64_t value);  // ppc_helpers.cpp
 
 // Forward declaration for OSSleepThread - used by VIWaitForRetrace HLE
@@ -518,6 +519,9 @@ std::chrono::nanoseconds ActiveIntervalLocked() {
 Clock::time_point g_ffPaceStart{};
 uint32_t g_ffPaceRetrace = 0;
 constexpr auto kFastForwardMaxLag = std::chrono::milliseconds(100);
+// At the normal pace, a stall: more than this behind and the retrace clock starts over (AdvanceDueRetraces), as the
+// time base stands still past it (ppc_helpers.cpp GetTimeBase).
+constexpr auto kStallRetraceLag = std::chrono::milliseconds(250);
 
 void RestartFastForwardPaceLocked(Clock::time_point now) {
     g_ffPaceStart = now;
@@ -910,6 +914,17 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
         
         g_vi.retraceCount++;
         g_retraceCountMirror.store(g_vi.retraceCount, std::memory_order_relaxed);
+        if (!DetClock::Enabled()) {
+            if (const uint64_t held = PPC_NoteRetraceTimeBase(); held != 0) {
+                static int s_logged = 0;
+                if (s_logged < 30) {
+                    ++s_logged;
+                    RT_LOGF(RT_TAG_VI, "the game thread stood still: the game's clock held %.0f ms of it, as the "
+                                       "console would never have let that time pass between two retraces\n",
+                            static_cast<double>(held) * 1000.0 / TimeBaseContract::kTicksPerSecond);
+                }
+            }
+        }
         g_vi.fieldOdd = !g_vi.fieldOdd;
         // Fast-forward: the virtual time base reaches this retrace's instant now (guest_clock.h).
         GuestClock::FastForwardRetrace(
@@ -1049,6 +1064,12 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
             }
             if (!fastForward) {
                 target = g_vi.lastRetrace + ActiveIntervalLocked();
+                // A stall of the game thread: the retraces it missed are not delivered back to back (the console never
+                // does that); the clock starts over from now, and the time base has stood still meanwhile.
+                if (now - target > kStallRetraceLag) {
+                    g_vi.lastRetrace = now - ActiveIntervalLocked();
+                    target = now;
+                }
             } else if (t_idleRetracePump) {
                 target = NextIdleRetraceLocked(now);
             } else {

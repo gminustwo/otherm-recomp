@@ -112,6 +112,14 @@ void WriteFastForwardClock(Write&& write) {
     g_ffSeq.fetch_add(1, std::memory_order_release);
 }
 
+// A stall of the game thread in the host (a graphics driver, the disk, a long open in the port) is not time the game
+// sees pass: the time base runs at most kStallHoldTicks past the latest retrace, so during a longer stall it stands
+// still, and vi.cpp's next retrace (PPC_NoteRetraceTimeBase) moves the offset back by what it held. On the console
+// retraces never stop, so the game never saw seconds pass between two of them: after a 3 s stall it reset itself
+// (its main loop's check, then OSRestart's teardown, which hung in AXQuit; GitHub #67, #69, NOTES.md 2026-12-16).
+constexpr uint64_t kStallHoldTicks = 15'187'500;  // 250 ms of the 60.75 MHz time base
+std::atomic<uint64_t> g_lastRetraceTicks{0};       // the time base at the latest retrace; 0 before the first
+
 uint64_t GetTimeBase() {
     if (DetClock::Enabled()) {
         return DetClock::Now();
@@ -119,7 +127,9 @@ uint64_t GetTimeBase() {
     if (g_ffActive.load(std::memory_order_acquire)) {
         return FastForwardNow(ReadFastForwardClock(), HostNanoseconds());
     }
-    return HostTimeBase() + static_cast<uint64_t>(g_timeBaseOffset.load(std::memory_order_relaxed));
+    const uint64_t now = HostTimeBase() + static_cast<uint64_t>(g_timeBaseOffset.load(std::memory_order_relaxed));
+    const uint64_t last = g_lastRetraceTicks.load(std::memory_order_relaxed);
+    return last != 0 && now > last + kStallHoldTicks ? last + kStallHoldTicks : now;
 }
 
 constexpr uint32_t kFpscrFx = 1u << 31;
@@ -475,10 +485,31 @@ namespace {
 std::atomic<uint64_t> g_ffIntervalTicks{1'013'250};  // one NTSC retrace until vi.cpp says otherwise
 }
 
+// vi.cpp, at every retrace outside deterministic mode and fast-forward: the time base it held during a stall (see
+// GetTimeBase) is taken out of the offset, so it goes on from where it stood. Returns the ticks held (0: none).
+uint64_t PPC_NoteRetraceTimeBase()
+{
+    if (DetClock::Enabled() || g_ffActive.load(std::memory_order_acquire)) {
+        g_lastRetraceTicks.store(0, std::memory_order_relaxed);
+        return 0;
+    }
+    const int64_t offset = g_timeBaseOffset.load(std::memory_order_relaxed);
+    const uint64_t now = HostTimeBase() + static_cast<uint64_t>(offset);
+    const uint64_t last = g_lastRetraceTicks.load(std::memory_order_relaxed);
+    uint64_t held = 0;
+    if (last != 0 && now > last + kStallHoldTicks) {
+        held = now - (last + kStallHoldTicks);
+        g_timeBaseOffset.store(offset - static_cast<int64_t>(held), std::memory_order_relaxed);
+    }
+    g_lastRetraceTicks.store(now - held, std::memory_order_relaxed);
+    return held;
+}
+
 void PPC_SetGuestTimeBase(uint64_t value)
 {
     if (DetClock::Enabled()) return;  // the deterministic clock is restored on its own (DetClock::RestoreNow)
     g_timeBaseOffset.store(static_cast<int64_t>(value - HostTimeBase()), std::memory_order_relaxed);
+    g_lastRetraceTicks.store(value, std::memory_order_relaxed);  // a state load, the end of an Options pause
     if (g_ffActive.load(std::memory_order_acquire)) {
         // A state load or the end of an Options pause during fast-forward: the virtual clock goes on from here.
         const int64_t now = HostNanoseconds();
@@ -548,6 +579,7 @@ void EndFastForward()
     if (!FastForwarding()) return;
     const uint64_t now = FastForwardNow(ReadFastForwardClock(), HostNanoseconds());
     g_timeBaseOffset.store(static_cast<int64_t>(now - HostTimeBase()), std::memory_order_relaxed);
+    g_lastRetraceTicks.store(now, std::memory_order_relaxed);
     g_ffActive.store(false, std::memory_order_release);
 }
 
