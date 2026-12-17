@@ -31,6 +31,18 @@
 #include <absl/container/flat_hash_set.h>
 #include <fmt/format.h>
 #include <tracy/Tracy.hpp>
+#include <SDL3/SDL_cpuinfo.h>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
 
 namespace aurora::gfx {
 static Module Log("aurora::gfx::pipeline_cache");
@@ -94,16 +106,22 @@ constexpr int PhoneSeedPipelines = 3000;
 constexpr size_t PhonePrewarmGrowthMiB = 1000;  // the game itself loads about half of that meanwhile
 // The schema value of a phone's own database: one written by an earlier version holds the whole list and is rebuilt.
 constexpr int PhonePipelineCacheSchema = PipelineCacheSchema + 1000;
-// AURORA_PHONE_PREWARM=1 does the same on a PC (tests; it rebuilds that folder's pipeline_cache.db).
+// PCs with less than 8 GB of RAM do the same (Other M GitHub #67: a laptop with 6 GB, part of it the integrated
+// graphics' memory, its log at a few hundred MiB free with the whole list compiled ahead; whether that is why it stopped
+// is not known). AURORA_PHONE_PREWARM=1 does it on any PC, =0 never (tests; each rebuilds that folder's
+// pipeline_cache.db).
 static bool phone_prewarm() {
 #if defined(__ANDROID__)
   return true;
 #else
-  static const bool test = [] {
-    const char* value = std::getenv("AURORA_PHONE_PREWARM");
-    return value != nullptr && value[0] == '1';
+  static const bool shortList = [] {
+    if (const char* value = std::getenv("AURORA_PHONE_PREWARM"); value != nullptr && value[0] != '\0') {
+      return value[0] == '1';
+    }
+    const int ramMiB = SDL_GetSystemRAM();
+    return ramMiB > 0 && ramMiB < 8 * 1024;
   }();
-  return test;
+  return shortList;
 #endif
 }
 static int local_pipeline_cache_schema() { return phone_prewarm() ? PhonePipelineCacheSchema : PipelineCacheSchema; }
@@ -1116,6 +1134,20 @@ static PrewarmMemory read_prewarm_memory() {
     if (std::fscanf(file, "%llu", &most) == 1 && most > 0) memory.maxMappings = static_cast<size_t>(most);
     std::fclose(file);
   }
+#elif defined(_WIN32)
+  // Committed private memory, not the working set: Windows trims that under pressure (#67's read 31 MiB).
+  PROCESS_MEMORY_COUNTERS_EX counters{};
+  counters.cb = sizeof(counters);
+  if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                           sizeof(counters))) {
+    memory.processMiB = static_cast<size_t>(counters.PrivateUsage >> 20);
+  }
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof(status);
+  if (GlobalMemoryStatusEx(&status)) {
+    memory.totalMiB = static_cast<size_t>(status.ullTotalPhys >> 20);
+    memory.freeMiB = static_cast<size_t>(status.ullAvailPhys >> 20);
+  }
 #endif
   return memory;
 }
@@ -1330,6 +1362,10 @@ static void load_pipeline_cache() {
     if (phone_prewarm()) {
       g_prewarmStartMemory = read_prewarm_memory();
       g_prewarmBuilt = 0;
+      Log.info("Pipeline prewarm: the short list ({} of the bundled shaders ahead, stopping early if memory runs short): "
+               "{} queued; this process {} MiB, {} of {} MiB free",
+               PhoneSeedPipelines, queued, g_prewarmStartMemory.processMiB, g_prewarmStartMemory.freeMiB,
+               g_prewarmStartMemory.totalMiB);
     }
     g_prewarmPending.store(true, std::memory_order_release);
     g_prewarmActive.store(true, std::memory_order_release);
