@@ -2,6 +2,8 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
+#include <ctime>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -252,6 +254,39 @@ std::atomic_bool g_fatalPopupShown{false};
 std::atomic<int> g_lastExitCode{0};
 std::atomic_bool g_exitCodeSet{false};
 
+// Every line of the session log starts with the clock time and the seconds since the start ("17:35:30.123 +12.345"),
+// to line it up with a screen recording or "at 3:15" in a report.
+const auto g_sessionStart = std::chrono::steady_clock::now();
+
+double SessionSeconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_sessionStart).count();
+}
+
+std::string SessionLinePrefix() {
+    const auto now = std::chrono::system_clock::now();
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
+    const std::time_t t = std::chrono::system_clock::to_time_t(now);
+    std::tm local{};
+#if defined(_WIN32)
+    localtime_s(&local, &t);
+#else
+    localtime_r(&t, &local);
+#endif
+    char text[48];
+    std::snprintf(text, sizeof(text), "%02d:%02d:%02d.%03d +%.3f ", local.tm_hour, local.tm_min, local.tm_sec,
+                  static_cast<int>(ms), SessionSeconds());
+    return text;
+}
+
+// Waiting until the writers have written everything (at exit, in a crash handler): a numbered mark line goes down
+// both pipes and each writer notes it instead of writing it. Never ask whether a pipe is empty: on Windows,
+// PeekNamedPipe waits behind the writer's pending read and the program hangs at exit.
+constexpr std::string_view kMarkPrefix = "\x1E" "log-mark ";
+std::mutex g_markMutex;
+std::condition_variable g_markSeen;
+uint64_t g_marksSeen[2] = {0, 0};  // stdout's writer, stderr's
+std::atomic<uint64_t> g_nextMark{0};
+
 struct ProcessTranscriptState {
     bool enabled = false;
     std::filesystem::path path;
@@ -272,16 +307,23 @@ std::filesystem::path GetDefaultRuntimeLogDirectory() {
     return RuntimeConfigFile::ApplicationDataDirectory() / "Logs";
 }
 
-// Every entry in the Logs root - both the per-run folders written by this
-// scheme and any flat .log files left over from the previous one - is removed
-// once it is older than the retention window.
+// The newest 9 run folders stay (this run's makes 10), so a later start never removes the log of the session with
+// the problem until nine more have come; anything else in the Logs root (files from older schemes) goes once it is
+// older than four days.
 void PruneOldRunLogs(const std::filesystem::path& logRoot) {
     constexpr auto kRetention = std::chrono::hours(24 * 4);
+    constexpr size_t kKeepRuns = 9;
 
     std::error_code ec;
     const auto now = std::filesystem::file_time_type::clock::now();
+    std::vector<std::pair<unsigned long long, std::filesystem::path>> runs;
     for (const auto& entry : std::filesystem::directory_iterator(logRoot, ec)) {
         std::error_code entryEc;
+        const std::string name = entry.path().filename().string();
+        if (entry.is_directory(entryEc) && name.rfind("base_", 0) == 0) {
+            runs.emplace_back(std::strtoull(name.c_str() + 5, nullptr, 10), entry.path());
+            continue;
+        }
         const auto writeTime = std::filesystem::last_write_time(entry.path(), entryEc);
         if (entryEc) {
             continue;
@@ -289,6 +331,11 @@ void PruneOldRunLogs(const std::filesystem::path& logRoot) {
         if (now - writeTime > kRetention) {
             std::filesystem::remove_all(entry.path(), entryEc);
         }
+    }
+    std::sort(runs.begin(), runs.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (size_t i = kKeepRuns; i < runs.size(); ++i) {
+        std::error_code entryEc;
+        std::filesystem::remove_all(runs[i].second, entryEc);
     }
 }
 
@@ -326,48 +373,102 @@ ProcessTranscriptState& GetProcessTranscriptState() {
     return state;
 }
 
+// Past kLogCap the file takes only the lines that matter most (GitHub's attachment limit is 25 MB): errors, crashes,
+// freezes and the last line, after one line that says so.
+constexpr uint64_t kLogCap = 10ull << 20;
+uint64_t g_logBytes = 0;  // under the state's fileMutex
+
+bool KeptPastCap(std::string_view line) {
+    static constexpr std::string_view kKeep[] = {"rror", "ERROR", "rash", "atal", "FATAL", "xception", "freeze",
+                                                 "stall ", "session ended", "previous run", "WARNING", "ailed", "lost"};
+    for (const std::string_view key : kKeep) {
+        if (line.find(key) != std::string_view::npos) return true;
+    }
+    return false;
+}
+
 void WriteProcessTranscriptChunk(ProcessTranscriptState& state, const char* data, size_t size) {
     if (!state.enabled || !state.file || size == 0) {
         return;
     }
 
     std::lock_guard<std::mutex> lock(state.fileMutex);
-    state.file.write(data, static_cast<std::streamsize>(size));
+    if (g_logBytes < kLogCap) {
+        g_logBytes += size;
+        state.file.write(data, static_cast<std::streamsize>(size));
+        if (g_logBytes >= kLogCap) {
+            const std::string note = SessionLinePrefix() +
+                                     "[runtime] the log reached 10 MB: from here on only errors, crashes, freezes and its "
+                                     "last line are written\n";
+            state.file.write(note.data(), static_cast<std::streamsize>(note.size()));
+        }
+    } else {
+        const std::string_view text(data, size);
+        for (size_t start = 0, end; start < text.size(); start = end + 1) {
+            end = text.find('\n', start);
+            if (end == std::string_view::npos) end = text.size();
+            const std::string_view line = text.substr(start, end - start);
+            if (!KeptPastCap(line)) continue;
+            state.file.write(line.data(), static_cast<std::streamsize>(line.size()));
+            state.file.put('\n');
+        }
+    }
     state.file.flush();
 }
 
-void PumpTranscriptPipe(ProcessTranscriptState& state, int readFd, int mirrorFd) {
+// One writer per pipe (index 0 stdout, 1 stderr). Whole lines only, so the two pipes never split each other's lines;
+// each gets the time prefix in the file and goes unchanged to wherever the stream went before (test scripts,
+// RecompLauncher). Mark lines are noted, not written.
+void PumpTranscriptPipe(ProcessTranscriptState& state, int readFd, int mirrorFd, int index) {
     std::array<char, 4096> buffer{};
     // The home folder never reaches the log, nor wherever stderr went before (log_privacy.h).
     LogPrivacy::StreamFilter privacy;
-#if defined(__ANDROID__)
-    std::string pending;  // logcat takes whole lines
-#endif
-    const auto pass = [&](const std::string& text) {
-        if (mirrorFd >= 0) {
-            size_t offset = 0;
-            while (offset < text.size()) {
+    std::string pending;  // the start of a line whose end has not come yet
+    const auto mirror = [mirrorFd](std::string_view text) {
+        if (mirrorFd < 0) return;
+        size_t offset = 0;
+        while (offset < text.size()) {
 #if defined(_WIN32)
-                const int written = _write(mirrorFd, text.data() + offset, static_cast<unsigned int>(text.size() - offset));
+            const int written = _write(mirrorFd, text.data() + offset, static_cast<unsigned int>(text.size() - offset));
 #else
-                const ssize_t written = ::write(mirrorFd, text.data() + offset, text.size() - offset);
+            const ssize_t written = ::write(mirrorFd, text.data() + offset, text.size() - offset);
 #endif
-                if (written <= 0) {
-                    break;
-                }
-                offset += static_cast<size_t>(written);
+            if (written <= 0) {
+                break;
             }
+            offset += static_cast<size_t>(written);
         }
-
-        WriteProcessTranscriptChunk(state, text.data(), text.size());
-#if defined(__ANDROID__)
-        // Android sends stderr nowhere: the lines go to logcat too (adb logcat -s OtherM).
+    };
+    const auto pass = [&](const std::string& text, bool flushPartial) {
         pending.append(text);
-        for (size_t end; (end = pending.find('\n')) != std::string::npos; pending.erase(0, end + 1)) {
-            pending[end] = '\0';
-            __android_log_write(ANDROID_LOG_INFO, "OtherM", pending.c_str());
-        }
+        std::string file, plain;
+        size_t start = 0;
+        for (size_t end; (end = pending.find('\n', start)) != std::string::npos || (flushPartial && start < pending.size());
+             start = end + 1) {
+            if (end == std::string::npos) end = pending.size();
+            const std::string_view line(pending.data() + start, end - start);
+            if (line.substr(0, kMarkPrefix.size()) == kMarkPrefix) {
+                const uint64_t mark = std::strtoull(std::string(line.substr(kMarkPrefix.size())).c_str(), nullptr, 10);
+                {
+                    std::lock_guard<std::mutex> lock(g_markMutex);
+                    g_marksSeen[index] = std::max(g_marksSeen[index], mark);
+                }
+                g_markSeen.notify_all();
+                continue;
+            }
+            file += SessionLinePrefix();
+            file.append(line);
+            file += '\n';
+            plain.append(line);
+            plain += '\n';
+#if defined(__ANDROID__)
+            // Android sends stderr nowhere: the lines go to logcat too (adb logcat -s OtherM).
+            __android_log_write(ANDROID_LOG_INFO, "OtherM", std::string(line).c_str());
 #endif
+        }
+        pending.erase(0, std::min(start, pending.size()));
+        mirror(plain);
+        WriteProcessTranscriptChunk(state, file.data(), file.size());
     };
     for (;;) {
 #if defined(_WIN32)
@@ -378,9 +479,9 @@ void PumpTranscriptPipe(ProcessTranscriptState& state, int readFd, int mirrorFd)
         if (bytesRead <= 0) {
             break;
         }
-        pass(privacy.Feed(std::string_view(buffer.data(), static_cast<size_t>(bytesRead))));
+        pass(privacy.Feed(std::string_view(buffer.data(), static_cast<size_t>(bytesRead))), false);
     }
-    pass(privacy.Finish());
+    pass(privacy.Finish(), true);
 }
 
 #if defined(_WIN32)
@@ -531,11 +632,11 @@ void InitializeProcessTranscript(int argc, char** argv) {
 
     {
         std::lock_guard<std::mutex> lock(state.fileMutex);
-        state.file << "[runtime] Other M Recompiled "
+        state.file << SessionLinePrefix() << "[runtime] Other M Recompiled "
                    << (setupVersion.empty() ? "version unknown" : setupVersion) << "\n";
-        state.file << "[runtime] process transcript started\n";
-        state.file << "[runtime] pid=" << pid << "\n";
-        state.file << "[runtime] argv=";
+        state.file << SessionLinePrefix() << "[runtime] process transcript started\n";
+        state.file << SessionLinePrefix() << "[runtime] pid=" << pid << "\n";
+        state.file << SessionLinePrefix() << "[runtime] argv=";
         for (int i = 0; i < argc; ++i) {
             if (i != 0) {
                 state.file << ' ';
@@ -594,10 +695,10 @@ void InitializeProcessTranscript(int argc, char** argv) {
     }
 
     state.stdoutThread = std::thread([&state]() {
-        PumpTranscriptPipe(state, state.stdoutPipeReadFd, state.savedStdoutFd);
+        PumpTranscriptPipe(state, state.stdoutPipeReadFd, state.savedStdoutFd, 0);
     });
     state.stderrThread = std::thread([&state]() {
-        PumpTranscriptPipe(state, state.stderrPipeReadFd, state.savedStderrFd);
+        PumpTranscriptPipe(state, state.stderrPipeReadFd, state.savedStderrFd, 1);
     });
 }
 
@@ -606,6 +707,7 @@ void ShutdownProcessTranscript() {
     if (!state.enabled) {
         return;
     }
+    EndSessionLog("the game ended");
 
     std::fflush(stdout);
     std::fflush(stderr);
@@ -652,11 +754,6 @@ void ShutdownProcessTranscript() {
         state.savedStderrFd = -1;
     }
 
-    {
-        std::lock_guard<std::mutex> lock(state.fileMutex);
-        state.file << "\n[runtime] process transcript ended\n";
-        state.file.flush();
-    }
     state.file.close();
     state.enabled = false;
 }
@@ -836,6 +933,104 @@ void SetRuntimeExitCodeImpl(int code) {
     g_exitCodeSet.store(true, std::memory_order_relaxed);
 }
 
+} // namespace
+
+namespace {
+std::atomic<bool> g_sessionEnded{false};
+
+std::string SessionLength(double seconds) {
+    char text[64];
+    const long total = static_cast<long>(seconds);
+    if (total >= 3600)
+        std::snprintf(text, sizeof(text), "%ld h %02ld min %02ld s", total / 3600, total / 60 % 60, total % 60);
+    else if (total >= 60)
+        std::snprintf(text, sizeof(text), "%ld min %02ld s", total / 60, total % 60);
+    else
+        std::snprintf(text, sizeof(text), "%.1f s", seconds);
+    return text;
+}
+
+// Sends a mark down both pipes and waits until both writers have seen it, so everything written before is in the
+// file. Gives up after `timeout` (a crash on a writer's own thread, say).
+bool WaitForTranscriptWriters(std::chrono::milliseconds timeout) {
+    auto& state = GetProcessTranscriptState();
+    if (!state.enabled || state.stdoutPipeWriteFd < 0 || state.stderrPipeWriteFd < 0) return true;
+    const uint64_t mark = ++g_nextMark;
+    char line[48];
+    const int length = std::snprintf(line, sizeof(line), "%.*s%llu\n", static_cast<int>(kMarkPrefix.size()),
+                                     kMarkPrefix.data(), static_cast<unsigned long long>(mark));
+    std::cout.flush();
+    std::cerr.flush();
+    std::fwrite(line, 1, static_cast<size_t>(length), stdout);
+    std::fflush(stdout);
+    std::fwrite(line, 1, static_cast<size_t>(length), stderr);
+    std::fflush(stderr);
+    std::unique_lock<std::mutex> lock(g_markMutex);
+    return g_markSeen.wait_for(lock, timeout, [mark] { return g_marksSeen[0] >= mark && g_marksSeen[1] >= mark; });
+}
+} // namespace
+
+// The log's last line, once per run, then a wait until the file has everything. A log without it ended in a way the
+// game didn't see: the next start says so (LogPreviousRun).
+void EndSessionLog(const char* how) {
+    if (g_sessionEnded.exchange(true)) return;
+    RT_LOGF(RT_TAG_RUNTIME, "session ended after %s: %s\n", SessionLength(SessionSeconds()).c_str(), how);
+    WaitForTranscriptWriters(std::chrono::milliseconds(2000));
+}
+
+namespace {
+// How the run before this one ended, from the end of its log: its "session ended" line, or none (it crashed
+// before it could write one, froze and was closed, or was ended from outside: Task Manager, an antivirus, a power cut).
+void LogPreviousRun() {
+    const std::filesystem::path root = GetDefaultRuntimeLogDirectory(), current = GetRunLogDirectory();
+    std::error_code ec;
+    std::filesystem::path previous;
+    unsigned long long newest = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (!entry.is_directory(ec) || entry.path() == current || name.rfind("base_", 0) != 0) continue;
+        const unsigned long long started = std::strtoull(name.c_str() + 5, nullptr, 10);
+        if (started >= newest) {
+            newest = started;
+            previous = entry.path();
+        }
+    }
+    if (previous.empty()) return;
+    std::ifstream in(previous / "console.log", std::ios::binary);
+    if (!in) return;
+    std::string first;
+    std::getline(in, first);
+    in.clear();
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    in.seekg(std::max<std::streamoff>(0, size - 65536));
+    const std::string tail((std::istreambuf_iterator<char>(in)), {});
+    std::vector<std::string> lines;
+    for (size_t start = 0, end; start < tail.size(); start = end + 1) {
+        end = tail.find('\n', start);
+        if (end == std::string::npos) end = tail.size();
+        std::string line = tail.substr(start, end - start);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (!line.empty()) lines.push_back(std::move(line));
+    }
+    const std::string folder = previous.filename().string();
+    // Logs from before v1.0.6 have neither the times nor the last line.
+    if (first.size() < 9 || first[2] != ':' || first[5] != ':') {
+        RT_LOGF(RT_TAG_RUNTIME, "previous run (%s): written by an older version, which didn't mark how it ended\n",
+                folder.c_str());
+        return;
+    }
+    for (auto it = lines.rbegin(); it != lines.rend() && it - lines.rbegin() < 50; ++it) {
+        if (const size_t at = it->find("session ended after "); at != std::string::npos) {
+            RT_LOGF(RT_TAG_RUNTIME, "previous run (%s): %s\n", folder.c_str(), it->c_str() + at);
+            return;
+        }
+    }
+    RT_LOGF(RT_TAG_RUNTIME,
+            "previous run (%s) has no last line: it crashed before it could write one, froze and was closed, or was "
+            "ended from outside (Task Manager, an antivirus); its last line: %s\n",
+            folder.c_str(), lines.empty() ? "(none)" : lines.back().c_str());
+}
 } // namespace
 
 namespace {
@@ -1216,7 +1411,8 @@ LONG ReportFatalSehAndExit(EXCEPTION_POINTERS* info) {
     std::cout.flush();
     std::fflush(stdout);
     std::fflush(stderr);
-    
+    EndSessionLog("it crashed (the lines above say where)");
+
     std::_Exit(EXIT_FAILURE);
 }
 
@@ -1312,6 +1508,7 @@ void PosixMemoryFaultHandler(int sig, siginfo_t* info, void* ucontextVoid) {
     std::cout.flush();
     std::fflush(stdout);
     std::fflush(stderr);
+    EndSessionLog("it crashed (the lines above say where)");
     std::_Exit(EXIT_FAILURE);
 }
 
@@ -1347,6 +1544,7 @@ void AbortSignalHandler(int signum) {
     if (g_fatalErrorReported.load(std::memory_order_acquire)) {
         std::fflush(stderr);
         std::fflush(stdout);
+        EndSessionLog("it stopped on a fatal error (the lines above say which)");
         std::_Exit(EXIT_FAILURE);
     }
 
@@ -1354,6 +1552,7 @@ void AbortSignalHandler(int signum) {
 
     std::fflush(stderr);
     std::fflush(stdout);
+    EndSessionLog("it stopped on a fatal error (the lines above say which)");
     std::_Exit(EXIT_FAILURE);
 }
 
@@ -1494,6 +1693,8 @@ static void AtExitHandler() {
         WriteFatalLogImpl("exitcode");
     }
 
+    // exit() from somewhere without a line of its own (the session's normal end has written it already).
+    EndSessionLog("it stopped (the lines above say why)");
     std::cerr.flush();
     std::cout.flush();
     std::fflush(stdout);
@@ -1543,6 +1744,7 @@ static void TerminateHandler() {
         SystemBridge::DumpCpuState(cpu);
     }
     std::fflush(stderr);
+    EndSessionLog("it stopped on a fatal error (the lines above say which)");
     std::_Exit(EXIT_FAILURE);
 }
 
@@ -1597,6 +1799,7 @@ int RuntimeMain(int argc, char** argv) {
 #if defined(_WIN32)
         if (!g_cpuSetNote.empty()) RT_LOGF(RT_TAG_RUNTIME, "%s\n", g_cpuSetNote.c_str());
 #endif
+        LogPreviousRun();
 #if defined(__ANDROID__)
         RT_LOGF(RT_TAG_RUNTIME, "device: %s\n", AndroidBridge::DeviceDescription().c_str());
         if (const auto exit = AndroidBridge::LastExitReason(); !exit.empty())

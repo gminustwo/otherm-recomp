@@ -349,6 +349,7 @@ void RestartGame() {
 #else
     setenv("OTHERM_SKIP_LAUNCHER", "1", 1);
 #endif
+    EndSessionLog("the game restarts itself");  // before the new process looks at this log
 #if defined(_WIN32)
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);

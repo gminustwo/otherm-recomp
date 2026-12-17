@@ -5,6 +5,7 @@
 #include "display_settings.h"
 #include "cpu_speed.h"
 #include "tray_icon.h"
+#include "runtime_log.h"
 
 #include <aurora/aurora.h>
 #include <aurora/event.h>
@@ -63,6 +64,7 @@ inline void Flush(bool force = false) {
 // still active.  A window close is an intentional successful exit, so end the
 // process directly and do not run the crash/atexit paths.
 [[noreturn]] inline void ExitForAuroraWindowClose() {
+    EndSessionLog("the game was closed");
     TrayIcon::Remove();
     CpuSpeed::Restore();
     settings_overlay::ReleaseControllers();

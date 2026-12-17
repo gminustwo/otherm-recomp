@@ -28,6 +28,11 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+
+#include <SDL3/SDL_video.h>
+namespace aurora::window {
+SDL_Window* get_sdl_window();  // aurora window.cpp
+}
 #endif
 
 extern "C" {
@@ -257,7 +262,9 @@ int64_t NowNs() {
 // function or DLL once), the most common first. The names come from the nearest translated entry point below each
 // address, which is wrong for runtime code linked between translated shards, so each group also logs one sample's
 // raw stack ("e:" = RVA in the engine DLL) to resolve exactly with llvm-nm against that build's DLL.
-void ReportStall(double stallMs, const uintptr_t (*frames)[32], const uint8_t* depths, size_t count) {
+// `ongoing`: the game has not shown a new frame for stallMs and still hasn't (a freeze the player may end by closing
+// the game, which leaves no other trace).
+void ReportStall(double stallMs, const uintptr_t (*frames)[32], const uint8_t* depths, size_t count, bool ongoing) {
     struct Group {
         uint32_t samples = 0;
         size_t first = 0;
@@ -283,8 +290,13 @@ void ReportStall(double stallMs, const uintptr_t (*frames)[32], const uint8_t* d
     // The time of day, to line a stall up with what else happened on the PC then (device changes, other programs).
     SYSTEMTIME now{};
     GetLocalTime(&now);
-    RT_LOGF(RT_TAG_RUNTIME, "stall %.1f ms (ended %02u:%02u:%02u.%03u): %zu samples of the game thread\n", stallMs,
-            now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, count);
+    if (ongoing) {
+        RT_LOGF(RT_TAG_RUNTIME, "freeze: no new frame for %.1f s so far (still frozen at %02u:%02u:%02u): %zu samples of "
+                "the game thread, the latest\n", stallMs / 1000.0, now.wHour, now.wMinute, now.wSecond, count);
+    } else {
+        RT_LOGF(RT_TAG_RUNTIME, "stall %.1f ms (ended %02u:%02u:%02u.%03u): %zu samples of the game thread\n", stallMs,
+                now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, count);
+    }
     for (size_t i = 0; i < sorted.size() && i < 6; ++i) {
         RT_LOGF(RT_TAG_RUNTIME, "stall   %5.1f%%  %s\n", 100.0 * sorted[i].second.samples / std::max<size_t>(count, 1),
                 sorted[i].first.c_str());
@@ -318,24 +330,42 @@ void WatchStalls(HANDLE thread, int64_t stallNs) {
         if (last == 0 || NowNs() - last < stallNs) {
             continue;
         }
-        // Sampled every millisecond or so (the timer resolution decides) until the next present.
-        size_t count = 0;
+        // Sampled every millisecond or so (the timer resolution decides) until the next present, the latest kMaxSamples
+        // kept (a ring). A stall still going after 5, 15 and 60 s, then every 5 minutes, is logged as it goes: a freeze
+        // the player ends by closing the game would otherwise leave no stack at all (GitHub #69). Not while the window
+        // is minimized or hidden, when no frame is expected.
+        size_t taken = 0;
+        int64_t nextOngoingNs = 5'000'000'000LL;
+        bool ongoingReported = false;
         while (s_lastPresentNs.load(std::memory_order_acquire) == last) {
-            if (count < kMaxSamples) {
-                depths[count] = static_cast<uint8_t>(CaptureStack(thread, frames[count], 32));
-                if (depths[count] > 0) ++count;
-            }
+            const size_t slot = taken % kMaxSamples;
+            depths[slot] = static_cast<uint8_t>(CaptureStack(thread, frames[slot], 32));
+            if (depths[slot] > 0) ++taken;
             Sleep(1);
+            const int64_t frozenNs = NowNs() - last;
+            if (frozenNs >= nextOngoingNs) {
+                SDL_Window* window = aurora::window::get_sdl_window();
+                const SDL_WindowFlags flags = window != nullptr ? SDL_GetWindowFlags(window) : 0;
+                if ((flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) == 0) {
+                    ReportStall(frozenNs / 1e6, frames, depths, std::min(taken, kMaxSamples), true);
+                    ongoingReported = true;
+                }
+                nextOngoingNs = nextOngoingNs < 15'000'000'000LL   ? 15'000'000'000LL
+                                : nextOngoingNs < 60'000'000'000LL ? 60'000'000'000LL
+                                                                   : nextOngoingNs + 300'000'000'000LL;
+            }
         }
+        const size_t count = std::min(taken, kMaxSamples);
         const double stallMs = (s_lastPresentNs.load(std::memory_order_acquire) - last) / 1e6;
-        // At most 10 a minute, like the slow-frame line's cap, so a scene that stalls every frame does not flood the log.
+        // At most 10 a minute, like the slow-frame line's cap, so a scene that stalls every frame does not flood the log;
+        // the end of a freeze that was logged as it went is always logged.
         const int64_t now = NowNs();
         if (now - windowStart > 60'000'000'000LL) {
             windowStart = now;
             reported = 0;
         }
-        if (reported++ < 10) {
-            ReportStall(stallMs, frames, depths, count);
+        if (reported++ < 10 || ongoingReported) {
+            ReportStall(stallMs, frames, depths, count, false);
         }
     }
 }
