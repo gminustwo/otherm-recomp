@@ -7,6 +7,8 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "game_layout.h"
 #include "standalone_save_state.h"
 #include "settings_overlay.h"
+
+#include "gyro_aim.h"
 #include "audio_backend.h"
 #include "aurora_events.h"
 #include "controller_button_names.h"
@@ -2584,6 +2586,39 @@ std::vector<OptRow> OptionsRows(int tab) {
         aim.sliderMax = RuntimeConfigFile::kAimSensitivityMax;
         aim.setSlider = setAim;
         rows.push_back(std::move(aim));
+        // Discussion #76.
+        {
+            const bool gyro = RuntimeConfigFile::GyroAim();
+            const std::string source = gyro ? GyroAim::SourceName() : std::string();
+            rows.push_back({"Gyro aiming", OnOff(gyro), [](int) {
+                const bool on = !RuntimeConfigFile::GyroAim();
+                RuntimeConfigFile::SetGyroAim(on);
+                RT_LOGF(RT_TAG_RUNTIME, "[settings] gyro aiming %s\n", on ? "on" : "off");
+            }, gyro && source.empty()
+                   ? "No motion sensor found: the controller has none, or Steam Input keeps it (then use Steam's own gyro "
+                     "settings, or turn Steam Input off for this game)."
+                   : "In first-person view, turning the controller moves the pointer, on top of the stick. Every press of the "
+                     "first-person button starts from the middle." + (source.empty() ? std::string() : " Using " + source + ".")});
+            if (gyro) {
+                const auto setGyro = [](int percent) {
+                    percent = std::clamp((percent + 5) / 10 * 10, 30, int(RuntimeConfigFile::kGyroSensitivityMax));
+                    if (percent == RuntimeConfigFile::GyroSensitivity()) return;
+                    RuntimeConfigFile::SetGyroSensitivity(percent);
+                };
+                OptRow speed{"Gyro sensitivity", Percent(RuntimeConfigFile::GyroSensitivity()),
+                             [setGyro](int d) { setGyro(RuntimeConfigFile::GyroSensitivity() + d * 10); },
+                             "How far the pointer moves when you turn the controller. At 100% it moves across the view as far "
+                             "as the controller turns."};
+                speed.slider = RuntimeConfigFile::GyroSensitivity();
+                speed.sliderMax = RuntimeConfigFile::kGyroSensitivityMax;
+                speed.setSlider = setGyro;
+                rows.push_back(std::move(speed));
+                rows.push_back({"Calibrate the gyro", GyroAim::Calibrating() ? "Hold still..." : "", [](int d) {
+                    if (d == 0) GyroAim::Calibrate();
+                }, "If the pointer drifts by itself: put the controller down, then pick this and leave it for a second. It also "
+                   "happens by itself whenever the controller lies still."});
+            }
+        }
         rows.push_back({"Mouse aims the Wii pointer", OnOff(RuntimeConfigFile::MousePointer(true)), [](int) {
             RuntimeConfigFile::SetMousePointer(!RuntimeConfigFile::MousePointer(true));
         }, "Hold " + Keybinds::KeyLabel(Keybinds::kPoint) + " (First-person view, above) to point at the screen with the "

@@ -109,6 +109,8 @@ struct RuntimeUserConfig {
     std::optional<int32_t> rumbleStrength;  // [controller] rumble_strength, percent 0-200 (Options > Controls)
     // [controller] aim_sensitivity, percent 25-200: how the stick moves the first-person pointer (Options > Controls).
     std::optional<int32_t> aimSensitivity;
+    std::optional<bool> gyroAim;              // [controller] gyro_aim: turning the controller aims in first person (off)
+    std::optional<int32_t> gyroSensitivity;   // [controller] gyro_sensitivity, percent 25-400 (100: as far as it turns)
     std::optional<int32_t> muteHotkey;
     std::optional<int32_t> fastForwardSpeed;  // [game] fast_forward_speed: 2..8 times, 0 = as fast as the PC goes
     std::optional<bool> skipAnyCutscene;      // [game] skip_cutscenes: "any" (default) or "seen" (the game's own rule)
@@ -511,6 +513,8 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.rumbleEnabled = FindConfigValue<bool>(document, "controller", "rumble");
     config.rumbleStrength = FindConfigInt(document, "controller", "rumble_strength");
     config.aimSensitivity = FindConfigInt(document, "controller", "aim_sensitivity");
+    config.gyroAim = FindConfigValue<bool>(document, "controller", "gyro_aim");
+    config.gyroSensitivity = FindConfigInt(document, "controller", "gyro_sensitivity");
     if (auto value = FindConfigInt(document, "audio", "mute_key")) {
         config.muteHotkey = *value;
     }
@@ -1078,6 +1082,22 @@ inline bool SetAimSensitivity(int32_t percent) {
     return WriteSetting("controller", "aim_sensitivity", std::to_string(percent));
 }
 
+// Gyro aiming (gyro_aim.h). 100%: the pointer moves across the view as far as the controller turns.
+inline constexpr int32_t kGyroSensitivityMin = 25, kGyroSensitivityMax = 400;
+inline bool GyroAim() { return Get().gyroAim.value_or(false); }
+inline bool SetGyroAim(bool on) {
+    Mutable().gyroAim = on;
+    return WriteSetting("controller", "gyro_aim", on ? "true" : "false");
+}
+inline int32_t GyroSensitivity() {
+    return std::clamp(Get().gyroSensitivity.value_or(150), kGyroSensitivityMin, kGyroSensitivityMax);
+}
+inline bool SetGyroSensitivity(int32_t percent) {
+    percent = std::clamp(percent, kGyroSensitivityMin, kGyroSensitivityMax);
+    Mutable().gyroSensitivity = percent;
+    return WriteSetting("controller", "gyro_sensitivity", std::to_string(percent));
+}
+
 inline int32_t MuteHotkey(int32_t fallback) {
     return Get().muteHotkey.value_or(fallback);
 }
@@ -1608,6 +1628,9 @@ inline void LogLoadedConfig() {
             }
             if (config.aimSensitivity) {
                 std::cout << " aim_sensitivity=" << *config.aimSensitivity;
+            }
+            if (config.gyroAim.value_or(false)) {
+                std::cout << " gyro_aim=true gyro_sensitivity=" << config.gyroSensitivity.value_or(150);
             }
             if (config.touchpadOptions) {
                 std::cout << " touchpad_options=" << (*config.touchpadOptions ? "true" : "false");
