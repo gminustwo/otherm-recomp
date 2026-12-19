@@ -28,8 +28,9 @@ them in place.
 - **Options** (Start + Back together, F1, the Guide button, or a PlayStation controller's touchpad): pages for Game,
   Display, Sound, Controls, Textures, Saves, Cheats and Mods. LB / RB turn the pages; the mouse works too. The game
   pauses while it is open.
-- **Display**: internal resolution, any window size and aspect ratio (Fill screen draws a wider 3D view for 16:10,
-  21:9 and 32:9, with the HUD moved to the screen's edges), frame interpolation to 90, 120, 144 or 240 FPS, V-Sync,
+- **Display**: internal resolution, any window size and aspect ratio (Fill screen draws the 3D view in your screen's
+  shape: more to the sides on 21:9 and 32:9, a little less on 16:10, with the HUD moved to the screen's edges), frame
+  interpolation to 90, 120, 144 or 240 FPS, V-Sync,
   and the game's bloom (the glow around bright lights): as the game draws it, at the Wii's resolution, blurred to
   that softness, or off (Dolphin's bloom graphics mods).
 - **Save states** (F5 / F9, or a held controller chord set in Options > Controls). They keep loading after an update
@@ -55,6 +56,7 @@ them in place.
   controller you use (Xbox, PlayStation or Nintendo), or your keys and mouse buttons; Options > Controls > Button
   prompts picks one set for good, for a controller that reports itself as another kind. Options > Controls > Missile
   (none unless you set one) fires missiles in third person, with or without Other M Redux.
+- **Gyro aiming** (Options > Controls, off by default): in first-person view, turning the controller moves the pointer.
 - **Textures**: Dolphin-style texture packs, with optional prefetch.
 - **HD cutscenes**: upscaled copies of the game's cutscenes play in place of its 640x480 ones, at any resolution and
   frame rate (a 60 FPS copy plays at 60 FPS). Options > Mods downloads a ready-made set in 1080p, 1440p or 4K. See
@@ -220,6 +222,10 @@ generic shader that reads what the game asked for, so there is no stutter and no
 Display > **Shader compilation** offers **Ubershaders** (the default), **Skip draws** (the effect is missing for a
 moment) and **Wait** (a short stutter).
 
+Keeping every compiled shader ready takes 1 to 3 GB of RAM. On a PC with less than 14 GB the game keeps only the ones it
+has used there, and reads the others from the drive when a scene needs them. Options > Display > **Shaders in memory**
+sets it yourself: **Automatic**, **All** or **Fewer** (from the next start).
+
 ## Controls
 
 The default mapping is the Dolphin profile `Metroid.ini` (in `project/controls/`; it is built
@@ -237,13 +243,18 @@ in). With an Xbox-style pad, or the Steam Deck's own controls:
 | Hold RT | point at the screen (first-person view) |
 | LT | tilt the remote back |
 
-In the game's menus A accepts and B goes back (X and B swap there); **Menu accept** and **Menu back** in Options >
-Controls put them on other buttons, for the menus only. Any Dolphin Wii Remote profile works the same way: put it next
+In the game's menus, on the title and on Game Over A accepts and B goes back (X and B swap there); **Menu accept** and
+**Menu back** in Options > Controls put them on other buttons, for those screens only. Any Dolphin Wii Remote profile works the same way: put it next
 to the game as `Metroid.ini`, or point `OTHERM_WIIMOTE_PROFILE` at it.
 
 **First-person aim sensitivity** (Options > Controls) sets how far a small push of the stick moves the pointer in
 first-person view: below 100% aiming near the middle is finer, and a full push still reaches the screen's edge, where
 the view turns.
+
+**Gyro aiming** (Options > Controls, off by default) moves that pointer by turning a controller with a gyro (DualSense,
+DualShock 4, Switch Pro Controller), or on Android the device itself when the controller has none. It adds to the stick,
+and every press of the first-person button starts from the middle. At a **Gyro sensitivity** of 100% the pointer moves as
+far as you turn the controller. Through Steam Input the game sees no gyro: use Steam's own gyro settings there.
 
 On the keyboard the arrow keys move, X or Space is 2, Z or Left Shift is 1, A is A, B is B (lock on), C or Left Ctrl
 shakes, Q and E tilt, Enter or Esc is + and - or Tab is -; Options > Controls changes them. With the mouse (Options >
