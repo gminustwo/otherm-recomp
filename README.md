@@ -64,10 +64,25 @@ them in place.
 - **Saves**: imports your Dolphin save.
 - **Cheats**: infinite energy and missiles, 360-degree movement, a minimap that faces north, and Gecko codes (a
   Dolphin game .ini, or codes as pasted from a website, in the cheats folder; Options > Cheats shows them once saved).
+- **[RetroAchievements](#retroachievements)**: earn the game's achievements with your own account (softcore).
 - **Mods**: Riivolution packs and [Other M Redux](#mods), dropped into the mods folder as they are downloaded.
 - **Discord status**: while the Discord app runs on the same PC, your profile shows Other M, the area you are in
   (Main Sector, Sector 1 and so on), whether a cutscene or movie is playing, and the time played. Options > Game >
   Discord status turns it off.
+
+## RetroAchievements
+
+Options > **Achievements** logs in to [retroachievements.org](https://retroachievements.org) with your account there and
+earns the achievements of its [Metroid: Other M set](https://retroachievements.org/game/254) as you play. Pop-ups show
+each one, and the page lists them all with what is left. It is off until you turn it on.
+
+- **Logging in**: scan a code with your phone and type your name and password there, log in on a page in this device's
+  browser, or take over the login Dolphin has. The game keeps only the login token the server answers with (in
+  `UserData/RetroAchievements.ini`), never your password.
+- **Softcore only**: save states, cheats, fast-forward and the other options stay usable. Hardcore is not offered.
+- **The original game**: the USA disc, revision 0 or 1. A mod that changes the game's code (Other M Redux) is another game
+  to RetroAchievements, so nothing can be earned while one is on; texture packs and HD cutscenes are fine.
+- A save state keeps the achievements' progress in a small file beside it (`.ra`).
 
 ## Mods
 

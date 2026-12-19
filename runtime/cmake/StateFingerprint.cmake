@@ -9,6 +9,8 @@
 #  - marked: only the "// save-state format {" ... "// } save-state format" blocks of a file: an HLE module's
 #            serializer and the types it writes. Editing a block (even a comment) refuses older states; a module
 #            whose block disappears stops the build.
+# In a whole file, lines between "// not save-state format {" and "// } not save-state format" (both included) count for
+# nothing: hooks that neither change what a state holds nor how it resumes (the achievements' progress, kept beside it).
 # Text is hashed without carriage returns, so a Windows checkout and a Mac or Linux one give the same fingerprint,
 # and so do all packages of one release (the updater compares it with the release notes' "save-states:" line).
 #
@@ -18,6 +20,9 @@ cmake_minimum_required(VERSION 3.25)
 set(begin_marker "// save-state format {")
 set(end_marker "// } save-state format")
 string(LENGTH "${end_marker}" end_length)
+set(skip_begin_marker "// not save-state format {\n")
+set(skip_end_marker "// } not save-state format\n")
+string(LENGTH "${skip_end_marker}" skip_end_length)
 
 file(STRINGS "${FINGERPRINT_INPUTS}" entries)
 set(summary "")
@@ -54,7 +59,23 @@ foreach(entry IN LISTS entries)
                 message(FATAL_ERROR "${name}: no \"${begin_marker}\" block (its save-state serializer must be marked)")
             endif()
             set(text "${blocks}")
-        elseif(NOT kind STREQUAL "text")
+        elseif(kind STREQUAL "text")
+            while(TRUE)
+                string(FIND "${text}" "${skip_begin_marker}" at)
+                if(at EQUAL -1)
+                    break()
+                endif()
+                string(SUBSTRING "${text}" 0 ${at} before)
+                string(SUBSTRING "${text}" ${at} -1 text)
+                string(FIND "${text}" "${skip_end_marker}" stop)
+                if(stop EQUAL -1)
+                    message(FATAL_ERROR "${name}: \"// not save-state format {\" without its end")
+                endif()
+                math(EXPR stop "${stop} + ${skip_end_length}")
+                string(SUBSTRING "${text}" ${stop} -1 text)
+                string(PREPEND text "${before}")
+            endwhile()
+        else()
             message(FATAL_ERROR "unknown fingerprint input kind '${kind}'")
         endif()
         string(SHA256 hash "${text}")

@@ -18,6 +18,9 @@
 // OTHERM_STATE_PROBE=<retraces> (bring-up) describes every thread's chain at that interval and logs the
 // functions a capture would still need to be resumable, without saving anything. OTHERM_STATE_AT=
 // "save:4000,load:4600" (tests) requests a save or a load at those retrace counts, as F5 / F9 would.
+// not save-state format {
+#include "achievements.h"
+// } not save-state format
 #include "standalone_save_state.h"
 
 #include "abi_bridge.h"
@@ -425,6 +428,9 @@ void Save() {
         path = path.parent_path() / g_nextSaveName;
         g_nextSaveName.clear();
     }
+// not save-state format {
+    Achievements::StateSaving(path);
+// } not save-state format
     std::thread([bytes, path] {
         std::error_code ec;
         std::filesystem::create_directories(path.parent_path(), ec);
@@ -440,6 +446,9 @@ void Save() {
             std::filesystem::rename(temp, path, ec);
             ok = !ec;
         }
+// not save-state format {
+        if (ok) Achievements::StateSaved(path);
+// } not save-state format
         if (ok) {
             // The load keys and buttons Options > Controls has: "State saved (F9 or View + LB loads it)".
             std::string loads = Keybinds::HotkeyLabel(Keybinds::kLoadState);
@@ -588,6 +597,9 @@ void Load() {
     g_load = std::move(load);
     RT_LOGF(RT_TAG_RUNTIME, "[state] loading at idle pass %u\n", g_idlePasses);
     SetNotice("State loaded");
+// not save-state format {
+    Achievements::StateLoaded(StatePath());
+// } not save-state format
     aurora_mark_frame_capture_origin();  // tests: AURORA_CAPTURE_FRAMES=+<n>:<file> counts from here
     if (!g_helper) g_helper = HostContext::Create(256 * 1024, HelperMain, nullptr);
     if (!g_helper) {

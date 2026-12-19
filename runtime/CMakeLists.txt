@@ -78,6 +78,28 @@ target_include_directories(otherm_pugixml PUBLIC third_party/pugixml)
 target_compile_features(otherm_pugixml PUBLIC cxx_std_17)
 set_target_properties(otherm_pugixml PROPERTIES UNITY_BUILD OFF)
 
+# RetroAchievements (src/achievements.cpp): rcheevos v12.5.0 (MIT), the official client library, without its disc hashing
+# (src/rhash except md5, which its requests use): the port knows its two discs' hashes and reads no encrypted image.
+file(GLOB OTHERM_RCHEEVOS_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_LIST_DIR}/third_party/rcheevos/src/*.c"
+    "${CMAKE_CURRENT_LIST_DIR}/third_party/rcheevos/src/rapi/*.c"
+    "${CMAKE_CURRENT_LIST_DIR}/third_party/rcheevos/src/rcheevos/*.c"
+    "${CMAKE_CURRENT_LIST_DIR}/third_party/rcheevos/src/rhash/md5.c")
+add_library(otherm_rcheevos STATIC ${OTHERM_RCHEEVOS_SOURCES})
+add_library(otherm::rcheevos ALIAS otherm_rcheevos)
+target_include_directories(otherm_rcheevos PUBLIC third_party/rcheevos/include)
+target_compile_definitions(otherm_rcheevos PRIVATE RC_DISABLE_LUA=1 _CRT_SECURE_NO_WARNINGS)
+set_target_properties(otherm_rcheevos PROPERTIES UNITY_BUILD OFF)
+if(WIN32)
+    set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/third_party/rcheevos/src/rc_client.c" PROPERTIES
+        COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/third_party/rcheevos_windows_clock.h")
+endif()
+# The QR code of the login from a phone (src/ra_phone.cpp): Nayuki's QR Code generator (MIT).
+add_library(otherm_qrcodegen STATIC third_party/qrcodegen/qrcodegen.c)
+add_library(otherm::qrcodegen ALIAS otherm_qrcodegen)
+target_include_directories(otherm_qrcodegen PUBLIC third_party/qrcodegen)
+set_target_properties(otherm_qrcodegen PROPERTIES UNITY_BUILD OFF)
+
 # POSIX x86-64 guest-fiber scheduling (runtime/src/host_context.cpp) needs a symmetric
 # stackful-coroutine primitive to stand in for Win32 Fibers. libco's co_switch() transfers
 # directly to any other created coroutine, matching SwitchToFiber's semantics exactly (unlike
@@ -207,6 +229,11 @@ set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/save_sync/recomp_save
     SKIP_PRECOMPILE_HEADERS ON
     COMPILE_OPTIONS "-std=gnu++17")
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/save_sync.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+# RetroAchievements: its requests and login pages use the platform's network headers, and share names between them.
+set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/achievements.cpp" "${CMAKE_CURRENT_LIST_DIR}/src/http.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/ra_web_login.cpp" "${CMAKE_CURRENT_LIST_DIR}/src/ra_phone.cpp" PROPERTIES
+    SKIP_UNITY_BUILD_INCLUSION ON
+    SKIP_PRECOMPILE_HEADERS ON)
 # Match the optimization policy of the translated callers as well as their FP policy.
 set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/ppc_quantized.cpp" APPEND PROPERTY
     COMPILE_OPTIONS -O2 -fno-slp-vectorize)

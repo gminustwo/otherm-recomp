@@ -71,7 +71,8 @@ target_compile_definitions(otherm_runtime_common PRIVATE
     _DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION)
 target_link_libraries(otherm_runtime_common PRIVATE
     aurora::gx aurora::pad aurora::si aurora::vi aurora::mtx)
-target_link_libraries(otherm_runtime_common PRIVATE otherm_platform otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls otherm::dav1d)
+target_link_libraries(otherm_runtime_common PRIVATE otherm_platform otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls otherm::dav1d
+    otherm::rcheevos otherm::qrcodegen PNG::PNG)
 # zstd (aurora fetches it for its shader cache): Setup reads an .rvz disc image itself (rvz_image.cpp). Its header
 # path and switch go on that one file, so nothing else recompiles for it; the products link the library.
 if(TARGET libzstd_static)
@@ -225,7 +226,8 @@ function(otherm_configure_product target)
     # include the same fat translated headers; bound them by the same pool.
     otherm_bound_translated_compiles(${target})
     target_link_libraries(${target} PRIVATE
-        otherm_platform otherm_base_shared otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls otherm::dav1d)
+        otherm_platform otherm_base_shared otherm::pugixml otherm::toml11 otherm::cryptopp otherm::mbedtls otherm::dav1d
+        otherm::rcheevos otherm::qrcodegen PNG::PNG)
     if(TARGET libzstd_static)
         target_link_libraries(${target} PRIVATE $<LINK_ONLY:libzstd_static>)
     endif()
@@ -254,7 +256,7 @@ function(otherm_configure_product target)
 
     if(OTHERM_PLATFORM_WINDOWS)
         target_link_libraries(${target} PRIVATE
-            dbghelp user32 winmm ws2_32 iphlpapi secur32 crypt32 windowsapp)
+            dbghelp user32 winmm ws2_32 iphlpapi secur32 crypt32 windowsapp winhttp)
 
         set_target_properties(${target} PROPERTIES WIN32_EXECUTABLE TRUE)
     elseif(OTHERM_PLATFORM_LINUX OR OTHERM_PLATFORM_MACOS_X86_64)
