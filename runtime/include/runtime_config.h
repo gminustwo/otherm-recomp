@@ -129,6 +129,9 @@ struct RuntimeUserConfig {
     std::optional<bool> showLauncher;         // [game] show_launcher: the start screen before the game boots
     std::optional<bool> fullCpuSpeed;         // [game] full_cpu_speed: SteamOS's CPU policy "performance" while the game runs
     std::optional<bool> skipStartupScreens;   // [game] skip_startup_screens (hle/otherm_startup.cpp)
+    std::optional<bool> achievementsOn;       // [achievements] enabled: RetroAchievements (achievements.h); off unless set
+    std::optional<bool> achievementPopups;    // [achievements] popups (on)
+    std::optional<bool> achievementEncore;    // [achievements] encore: ones already earned can trigger again (off)
     std::optional<bool> infiniteEnergy;       // [cheats] infinite_energy (otherm_cheats.h)
     std::optional<bool> infiniteMissiles;     // [cheats] infinite_missiles
     std::optional<bool> analogMovement;       // [cheats] analog_movement: 360-degree movement from the stick
@@ -545,6 +548,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.showLauncher = FindConfigValue<bool>(document, "game", "show_launcher");
     config.fullCpuSpeed = FindConfigValue<bool>(document, "game", "full_cpu_speed");
     config.skipStartupScreens = FindConfigValue<bool>(document, "game", "skip_startup_screens");
+    config.achievementsOn = FindConfigValue<bool>(document, "achievements", "enabled");
+    config.achievementPopups = FindConfigValue<bool>(document, "achievements", "popups");
+    config.achievementEncore = FindConfigValue<bool>(document, "achievements", "encore");
     config.infiniteEnergy = FindConfigValue<bool>(document, "cheats", "infinite_energy");
     config.infiniteMissiles = FindConfigValue<bool>(document, "cheats", "infinite_missiles");
     config.analogMovement = FindConfigValue<bool>(document, "cheats", "analog_movement");
@@ -1233,6 +1239,23 @@ inline bool SetSaveAnywhere(bool value) {
     return WriteSetting("game", "save_anywhere", value ? "true" : "false");
 }
 
+// RetroAchievements (achievements.h). The login itself is in UserData/RetroAchievements.ini, not here.
+inline bool AchievementsOn() { return Get().achievementsOn.value_or(false); }
+inline bool SetAchievementsOn(bool on) {
+    Mutable().achievementsOn = on;
+    return WriteSetting("achievements", "enabled", on ? "true" : "false");
+}
+inline bool AchievementPopups() { return Get().achievementPopups.value_or(true); }
+inline bool SetAchievementPopups(bool on) {
+    Mutable().achievementPopups = on;
+    return WriteSetting("achievements", "popups", on ? "true" : "false");
+}
+inline bool AchievementEncore() { return Get().achievementEncore.value_or(false); }
+inline bool SetAchievementEncore(bool on) {
+    Mutable().achievementEncore = on;
+    return WriteSetting("achievements", "encore", on ? "true" : "false");
+}
+
 inline bool InfiniteEnergy(bool fallback = false) {
     return Get().infiniteEnergy.value_or(fallback);
 }
@@ -1646,6 +1669,9 @@ inline void LogLoadedConfig() {
             }
             if (config.aimSensitivity) {
                 std::cout << " aim_sensitivity=" << *config.aimSensitivity;
+            }
+            if (config.achievementsOn.value_or(false)) {
+                std::cout << " achievements=true";
             }
             if (config.gyroAim.value_or(false)) {
                 std::cout << " gyro_aim=true gyro_sensitivity=" << config.gyroSensitivity.value_or(150);

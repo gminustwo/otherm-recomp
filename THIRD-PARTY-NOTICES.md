@@ -104,6 +104,20 @@ vendored in `runtime/third_party/toml11`.
 Source: <https://github.com/ToruNiina/toml11/tree/v4.4.0>. Full license text:
 `runtime/third_party/toml11/LICENSE`.
 
+### rcheevos 12.5.0 - MIT
+
+Copyright (c) 2018 RetroAchievements.org.
+The client library for RetroAchievements (`runtime/src/achievements.cpp`), vendored in `runtime/third_party/rcheevos`
+without its tests and its disc hashing. Source: <https://github.com/RetroAchievements/rcheevos/tree/v12.5.0>. Full
+license text: `runtime/third_party/rcheevos/LICENSE`.
+
+### QR Code generator library - MIT
+
+Copyright (c) Project Nayuki.
+Draws the code for logging in from a phone; its C version, commit `9a217d443937f60cc56c1458c39a211d7f2d3af5`, is
+vendored in `runtime/third_party/qrcodegen`. Source: <https://www.nayuki.io/page/qr-code-generator-library>. Full license
+text: `runtime/third_party/qrcodegen/LICENSE`.
+
 ### YamlDotNet - MIT
 
 Copyright (c) Antoine Aubry and contributors.

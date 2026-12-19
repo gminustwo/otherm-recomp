@@ -242,6 +242,42 @@ public class OtherMActivity extends SDLActivity {
         }
     }
 
+    /** RetroAchievements (http.cpp): GET, or POST when there is a body; null without an answer. */
+    public static byte[] httpFetch(String url, byte[] post, String contentType, String userAgent, int[] status) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(url).openConnection();
+            connection.setConnectTimeout(10000);
+            connection.setReadTimeout(30000);
+            connection.setInstanceFollowRedirects(true);
+            connection.setRequestProperty("User-Agent", userAgent);
+            if (post != null) {
+                connection.setRequestMethod("POST");
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", contentType);
+                connection.setFixedLengthStreamingMode(post.length);
+                try (OutputStream out = connection.getOutputStream()) {
+                    out.write(post);
+                }
+            }
+            status[0] = connection.getResponseCode();
+            InputStream in = status[0] >= 400 ? connection.getErrorStream() : connection.getInputStream();
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            if (in != null) {
+                try (InputStream s = in) {
+                    byte[] buffer = new byte[16384];
+                    for (int n; (n = s.read(buffer)) > 0; ) body.write(buffer, 0, n);
+                }
+            }
+            return body.toByteArray();
+        } catch (Exception e) {
+            Log.w(TAG, "RetroAchievements request failed: " + e.getClass().getSimpleName());  // the address can hold a login
+            return null;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     /** Downloads `url` into `path` (written beside it first, renamed once complete). */
     public static boolean download(String url, String path) {
         HttpURLConnection connection = null;

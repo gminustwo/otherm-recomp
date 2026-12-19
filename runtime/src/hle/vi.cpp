@@ -18,6 +18,7 @@
 #include "platform/host_platform.h"
 #include "runtime_log.h"
 #include "memory_report.h"
+#include "achievements.h"
 #include "audio_backend.h"
 #include "guest_profiler.h"
 #include <unordered_map>
@@ -885,6 +886,7 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
     OthermCutsceneFrame();
     OthermStartupFrame();
     OthermAreaFrame();
+    Achievements::Frame();  // after the cheats, so it reads the frame as the game left it
 
     uint32_t preCb = 0;
     uint32_t postCb = 0;

@@ -144,6 +144,15 @@
         { "label": "On", "set": { "video/show_fps": "true" } }
       ],
       "defaults": { "video/show_fps": "false" }
+    },
+    {
+      "id": "achievements", "label": "RetroAchievements", "group": "Achievements",
+      "help": "Softcore achievements from retroachievements.org. Log in once in the game: Options > Achievements.",
+      "choices": [
+        { "label": "Off", "set": { "achievements/enabled": "false" } },
+        { "label": "On", "set": { "achievements/enabled": "true" } }
+      ],
+      "defaults": { "achievements/enabled": "false" }
     }
   ],
   "actions": [

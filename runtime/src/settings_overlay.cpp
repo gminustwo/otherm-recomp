@@ -8,6 +8,7 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "standalone_save_state.h"
 #include "settings_overlay.h"
 
+#include "achievements.h"
 #include "gyro_aim.h"
 #include "audio_backend.h"
 #include "aurora_events.h"
@@ -1509,10 +1510,14 @@ bool OptionsCapturing() {
            g_optChordCapture >= 0 || Clock::now() - g_optCaptureEnd < std::chrono::milliseconds(400);
 }
 
+bool g_phoneLoginOpen = false;  // Options > Achievements: the code for the phone is on screen (AchievementRows)
+
 void SetOptionsOpen(bool open) {
     if (open == g_optOpen) return;
     g_optOpen = open;
     g_optLastToggle = Clock::now();
+    if (g_phoneLoginOpen) Achievements::PhoneLoginStop();
+    g_phoneLoginOpen = false;
     g_optPrompt.reset();
     g_optMuteCapture = false;
     if (g_optPadBindControl >= 0) VirtualRemote::CancelPadCapture();
@@ -1566,6 +1571,9 @@ struct OptRow {
     ImU32 color = 0;
     // After the help, in amber: what does not take effect until the next start.
     std::string warn;
+    // An achievement's picture, drawn before the label (Achievements::Image); dim while it is locked.
+    std::string badge;
+    bool badgeLit = false;
 };
 
 // Options > Display > Graphics API, Automatic: what it picks on this computer and why (vulkan_probe.h; checked here
@@ -1666,9 +1674,11 @@ void TakePickedFolder() {
     DolphinImport::ApplyTexturePacks();  // its texture pack, if that is switched on
 }
 
-enum OptTab { kOptGame, kOptDisplay, kOptSound, kOptControls, kOptTextures, kOptSaves, kOptCheats, kOptMods, kOptTabCount };
+enum OptTab { kOptGame, kOptDisplay, kOptSound, kOptControls, kOptTextures, kOptSaves, kOptCheats, kOptMods, kOptAchievements,
+              kOptTabCount };
 
-constexpr const char* kOptTabs[kOptTabCount] = {"Game", "Display", "Sound", "Controls", "Textures", "Saves", "Cheats", "Mods"};
+constexpr const char* kOptTabs[kOptTabCount] = {"Game", "Display", "Sound", "Controls", "Textures", "Saves", "Cheats", "Mods",
+                                                 "Achievements"};
 
 // Options > Display > Steam Deck preset (shown on a Deck): 60 FPS first. Dynamic resolution up to 2.25x (1080 lines on
 // the 800-line screen: sharper than the screen when there is room, and a cap that leaves the APU's shared power budget
@@ -1786,6 +1796,95 @@ void MovieDownloadRows(std::vector<OptRow>& rows) {
             };
         }
         if (!g_movieNotes[i].empty() && st.pack != i) row.help = g_movieNotes[i] + " " + row.help;
+        rows.push_back(std::move(row));
+    }
+}
+
+// Options > Achievements: RetroAchievements (achievements.h). Logging in: a code scanned with a phone (PhoneLoginPanel
+// draws it), a page in the player's browser, or the login Dolphin has.
+std::string g_achievementsNote;  // what the last login try said here
+
+void AchievementRows(std::vector<OptRow>& rows) {
+    const Achievements::Status st = Achievements::Current();
+    const auto button = [&rows](std::string label, std::string value, std::function<void()> pick, std::string help) {
+        OptRow row{std::move(label), std::move(value), [pick = std::move(pick)](int d) {
+            if (d == 0) pick();
+        }, std::move(help)};
+        row.button = true;
+        rows.push_back(std::move(row));
+    };
+    rows.push_back({"RetroAchievements", OnOff(st.enabled), [](int) {
+        const bool on = !Achievements::Enabled();
+        RT_LOGF(RT_TAG_RUNTIME, "[settings] achievements %s\n", on ? "on" : "off");
+        Achievements::SetEnabled(on);
+    }, "Earn achievements with your retroachievements.org account. Softcore: save states and cheats stay allowed."});
+    if (!st.loggedIn) {
+        button("Log in with your phone", st.busy ? "Logging in..." : "Show code", [] {
+            if (Achievements::Current().busy) return;
+            g_achievementsNote.clear();
+            g_phoneLoginOpen = true;
+            Achievements::PhoneLoginStart();
+        }, "Shows a code to scan with your phone's camera: log in on the page it opens. Your password is never kept.");
+        button("Log in with your browser", Achievements::WebLoginRunning() ? "Open it again" : "Open", [] {
+            std::string url, error;
+            if (!Achievements::WebLoginStart(url, error)) {
+                g_achievementsNote = error;
+                return;
+            }
+            g_achievementsNote = SDL_OpenURL(url.c_str()) ? std::string("Log in on the page in your browser, then come back here.")
+                                                         : std::string("The browser didn't open.");
+        }, "Opens a login page in the browser on this device. Your password is never kept.");
+        static Clock::time_point s_looked{};
+        static bool s_dolphin = false;
+        if (Clock::now() - s_looked > std::chrono::seconds(3)) {
+            s_looked = Clock::now();
+            s_dolphin = Achievements::DolphinLoginAvailable();
+        }
+        if (s_dolphin) {
+            button("Use Dolphin's login", "Use it", [] { Achievements::ImportDolphinLogin(g_achievementsNote); },
+                   "Dolphin is logged in to RetroAchievements on this computer: use the same account.");
+        }
+        OptRow none{"No account yet?", "retroachievements.org", [](int d) {
+            if (d == 0) SDL_OpenURL("https://retroachievements.org");
+        }, "Accounts are free; make one on their site, then log in here."};
+        none.button = true;
+        rows.push_back(std::move(none));
+    } else {
+        g_achievementsNote.clear();
+        button(st.user, std::to_string(st.score) + " points", [] {
+            g_optPrompt = OptPrompt{"LOG OUT?", "LOG OUT", "Forgets this account's login on this device.", [] { Achievements::Logout(); }};
+            g_optPromptChoice = 1;
+        }, "Your account on retroachievements.org and its softcore points. Select to log out.");
+    }
+    rows.push_back({"Pop-ups", OnOff(RuntimeConfigFile::AchievementPopups()), [](int) {
+        RuntimeConfigFile::SetAchievementPopups(!RuntimeConfigFile::AchievementPopups());
+    }, "Shows an achievement at the top of the screen as you earn it."});
+    rows.push_back({"Encore", OnOff(RuntimeConfigFile::AchievementEncore()), [](int) {
+        RuntimeConfigFile::SetAchievementEncore(!RuntimeConfigFile::AchievementEncore());
+    }, "Achievements you already have can come up again, from the next start or login on."});
+
+    const std::string note = !g_achievementsNote.empty() ? g_achievementsNote : st.message;
+    if (!note.empty()) {
+        OptRow row{note, "", nullptr, note};
+        row.color = HudTheme::kAmber;
+        rows.push_back(std::move(row));
+    }
+    if (!st.enabled || !st.loggedIn) return;
+    if (!st.gameLoaded) {
+        if (st.message.empty()) {
+            rows.push_back({"Achievements", st.busy ? "Loading..." : "Not loaded yet", nullptr,
+                            g_launcher.active ? "They load when the game starts." : "They load once the game's files are read."});
+        }
+        return;
+    }
+    rows.push_back({"Earned", std::to_string(st.unlocked) + " of " + std::to_string(st.total), nullptr,
+                    std::to_string(st.points) + " of " + std::to_string(st.pointsTotal) + " points in " + st.game + "."});
+    for (const Achievements::Achievement& a : Achievements::List()) {
+        const std::string points = std::to_string(a.points) + (a.points == 1 ? " point" : " points");
+        OptRow row{a.title, a.unlocked ? "Earned  -  " + points : a.progress.empty() ? points : a.progress + "  -  " + points, nullptr,
+                   a.description};
+        row.badge = a.badgeUrl;
+        row.badgeLit = a.unlocked;
         rows.push_back(std::move(row));
     }
 }
@@ -2405,6 +2504,8 @@ std::vector<OptRow> OptionsRows(int tab) {
             if (d == 0) OpenPath(RuntimeConfigFile::PathFromUtf8(ModRuntime::CheatFolder()));
         }, "Put Gecko codes here as a Dolphin game .ini file (R3OE01.ini) or as pasted from a website; they show up here "
            "as soon as the file is saved."});
+    } else if (tab == kOptAchievements) {
+        AchievementRows(rows);
     } else if (tab == kOptMods) {
         // Before the game boots (the start screen) the mods are not read yet, so a change applies at Play.
         const std::string applies = g_launcher.active ? "Applies when you press Play." : "Applies the next time the game starts.";
@@ -3047,6 +3148,64 @@ void DrawStateNotice() {
     HudTheme::Text(list, at, px, HudTheme::kText, notice.c_str(), 0.0f, 0.0f);
 }
 
+// Achievements: what was just earned, at the top middle of the screen (the HUD's energy is on its left, the map on its
+// right), three at a time, 6 seconds each.
+void DrawAchievementPopups() {
+    auto& popups = Achievements::Popups();
+    if (popups.empty()) return;
+    static const Clock::time_point s_start = Clock::now();
+    const double now = std::chrono::duration<double>(Clock::now() - s_start).count();
+    ImDrawList* list = ImGui::GetForegroundDrawList();
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float px = std::clamp(display.y / 42.0f, 14.0f, 44.0f);
+    constexpr double kShown = 6.0;
+    float top = px;
+    int shown = 0;
+    for (auto it = popups.begin(); it != popups.end() && shown < 3; ++shown) {
+        if (it->shownAt < 0.0) it->shownAt = now;
+        const double age = now - it->shownAt;
+        if (age > kShown) {
+            it = popups.erase(it);
+            continue;
+        }
+        const float fade = float(std::clamp(std::min(age / 0.25, (kShown - age) / 0.5), 0.0, 1.0));
+        std::vector<std::string> lines;
+        for (size_t at = 0; at <= it->text.size();) {
+            const size_t end = std::min(it->text.find('\n', at), it->text.size());
+            lines.push_back(it->text.substr(at, end - at));
+            at = end + 1;
+        }
+        const float small = px * 0.72f, gap = px * 0.35f, badge = it->badgeUrl.empty() ? 0.0f : px * 2.9f;
+        float textW = HudTheme::Measure(small, it->title.c_str(), small * 0.12f).x;
+        for (size_t i = 0; i < lines.size(); ++i)
+            textW = std::max(textW, HudTheme::Measure(i == 0 ? px : px * 0.8f, lines[i].c_str()).x);
+        const float maxText = display.x * 0.7f, fit = std::min(1.0f, maxText / std::max(1.0f, textW));
+        const float textH = small + gap + px * 1.15f + float(lines.size() - 1) * px;
+        const float w = textW * fit + px * 1.6f + (badge > 0.0f ? badge + px * 0.7f : 0.0f), h = std::max(badge, textH) + px * 0.9f;
+        const ImVec2 a(std::floor((display.x - w) * 0.5f), top - (1.0f - fade) * px), b(a.x + w, a.y + h);
+        const auto tint = [fade](ImU32 color, int alpha) { return HudTheme::Alpha(color, int(alpha * fade)); };
+        HudTheme::Panel(list, a, b, px * 0.6f, tint(HudTheme::kPanelTop, 238), tint(HudTheme::kPanelBottom, 242),
+                        tint(HudTheme::kOrange, 220), std::max(1.0f, px / 14.0f));
+        float x = a.x + px * 0.8f;
+        if (badge > 0.0f) {
+            const ImVec2 ba(x, (a.y + b.y - badge) * 0.5f), bb(x + badge, (a.y + b.y + badge) * 0.5f);
+            if (const uint64_t picture = Achievements::Image(it->badgeUrl); picture != 0)
+                list->AddImage(static_cast<ImTextureID>(picture), ba, bb, ImVec2(0, 0), ImVec2(1, 1), tint(IM_COL32_WHITE, 255));
+            x += badge + px * 0.7f;
+        }
+        float y = (a.y + b.y - textH) * 0.5f;
+        HudTheme::Text(list, ImVec2(x, y), small * fit, tint(HudTheme::kCyan, 255), it->title.c_str(), 0.0f, 0.0f, small * 0.12f * fit);
+        y += small + gap;
+        for (size_t i = 0; i < lines.size(); ++i) {
+            HudTheme::Text(list, ImVec2(x, y), (i == 0 ? px : px * 0.8f) * fit, tint(i == 0 ? HudTheme::kText : HudTheme::kTextDim, 255),
+                           lines[i].c_str(), 0.0f, 0.0f);
+            y += i == 0 ? px * 1.15f : px;
+        }
+        top = b.y + px * 0.5f;
+        ++it;
+    }
+}
+
 // Save / load state from the controller (Options > Controls): each chord fires once as it is completed, as F5 / F9 do.
 void PollStateHotkeys() {
     switch (VirtualRemote::PollHotkeys(!g_optOpen && !StartupScreenVisible())) {
@@ -3202,6 +3361,18 @@ void HandleOptionsInput() {
     PollOptionsCapture();
     uint32_t ev = g_optEvents.exchange(0);
     if (OptionsCapturing()) return;  // the key or button pressed belongs to the capture
+    if (g_phoneLoginOpen) {
+        // The code for the phone: B closes it, A shows this computer's next address.
+        g_optHits.clear();
+        ev |= OptionsMouseEvents();
+        if (ev & kOptBack) {
+            Achievements::PhoneLoginStop();
+            g_phoneLoginOpen = false;
+        } else if (ev & kOptConfirm) {
+            Achievements::PhoneLoginStart();
+        }
+        return;
+    }
     ev |= OptionsMouseEvents();
     if (g_optPrompt) {
         if (ev & (kOptLeft | kOptRight | kOptUp | kOptDown)) g_optPromptChoice ^= 1;
@@ -3371,10 +3542,22 @@ void DrawOptionsMenu() {
         Hit(-hw + 24, tabY + 16, -hw + 24 + badgeW, tabY - 16, OptHit::PagePrev, 0);
         Hit(hw - 24 - badgeW, tabY + 16, hw - 24, tabY - 16, OptHit::PageNext, 0);
     }
-    float tabSize = 17.0f;  // one size for every tab: the longest name decides
-    for (int i = 0; i < pages; ++i) tabSize = std::min(tabSize, Fit(Upper(PageName(i)), 17.0f, tabW - 20.0f, 1.5f));
+    // One size for every tab, each as wide as its name needs: all of them fill the strip.
+    const float strip = tabW * pages, pad = 18.0f;
+    float tabSize = 17.0f, names = 0.0f;
+    std::vector<float> nameW;
     for (int i = 0; i < pages; ++i) {
-        const float x0 = stripX0 + i * tabW;
+        nameW.push_back(Measure(tabSize * k, Upper(PageName(i)).c_str(), 1.5f * k).x / k);
+        names += nameW.back();
+    }
+    const float shrink = std::min(1.0f, (strip - pad * pages) / std::max(1.0f, names));
+    tabSize *= shrink;
+    const float spare = (strip - names * shrink) / pages;
+    float tabX = stripX0;
+    for (int i = 0; i < pages; ++i) {
+        const float x0 = tabX;
+        const float tabW = nameW[static_cast<size_t>(i)] * shrink + spare;
+        tabX += tabW;
         const bool sel = i == g_optTab;
         Plate(x0 + 2, tabY + 16, x0 + tabW - 2, tabY - 16, 7.0f, sel ? IM_COL32(80, 220, 255, 70) : IM_COL32(14, 40, 66, 200),
               sel ? kOrange : Alpha(kCyan, 80), sel ? 2.2f : 1.2f);
@@ -3426,7 +3609,18 @@ void DrawOptionsMenu() {
         }
         const float labelW = tableRow ? kCellX[0][0] - (-hw + 56) - 10.0f : action ? 2 * hw - 90.0f : 2 * hw - 330.0f;
         const ImU32 labelCol = sel ? IM_COL32(255, 255, 255, 255) : row.color ? row.color : action ? kAmber : kText;
-        Txt(row.label, -hw + 56, y, Fit(row.label, 19.0f, labelW), labelCol, 0.0f, 0.0f, sel ? IM_COL32(80, 220, 255, 50) : 0);
+        float labelX = -hw + 56.0f;
+        if (!row.badge.empty()) {
+            const ImVec2 a = S(labelX - 4.0f, y + 13.0f), b = S(labelX + 22.0f, y - 13.0f);
+            if (const uint64_t picture = Achievements::Image(row.badge); picture != 0) {
+                list->AddImage(static_cast<ImTextureID>(picture), a, b, ImVec2(0, 0), ImVec2(1, 1),
+                               row.badgeLit ? IM_COL32_WHITE : IM_COL32(150, 150, 150, 200));
+            }
+            list->AddRect(a, b, Alpha(row.badgeLit ? kOrange : kCyan, row.badgeLit ? 200 : 60), 0.0f, 0, 1.0f);
+            labelX += 32.0f;
+        }
+        Txt(row.label, labelX, y, Fit(row.label, 19.0f, labelW - (labelX + hw - 56.0f)), labelCol, 0.0f, 0.0f,
+            sel ? IM_COL32(80, 220, 255, 50) : 0);
         if (tableRow) {
             // Two cells; the picked one (left / right) is a lit plate. A fixed cell is dim and has no plate.
             for (size_t c = 0; c < row.cells.size() && c < 2; ++c) {
@@ -3529,6 +3723,60 @@ void DrawOptionsMenu() {
             Txt(i == 0 ? g_optPrompt->confirm : std::string("CANCEL"), cx, -36, 18.0f, sel ? kText : kTextDim, 0.5f, 3.0f);
             Hit(cx - 75, -18, cx + 75, -54, OptHit::Choice, i);
         }
+    }
+
+    if (g_phoneLoginOpen) {
+        // Options > Achievements > Log in with your phone: the QR code of the page ra_phone.cpp serves while this is up.
+        const Achievements::PhoneLogin phone = Achievements::PhoneLoginStatus();
+        if (phone.state == Achievements::PhoneLogin::Done || phone.state == Achievements::PhoneLogin::Off) {
+            g_phoneLoginOpen = false;
+        }
+        list->AddRectFilled(vp0, vp1, IM_COL32(0, 0, 0, 150));
+        const float pw = 300.0f;
+        Panel(list, S(-pw, 196), S(pw, -196), 18.0f * k, IM_COL32(14, 22, 40, 255), IM_COL32(6, 10, 22, 255), kCyan, 1.8f * k);
+        list->AddRectFilled(S(-pw + 10, 188), S(pw - 10, 182), Alpha(kCyan, 160));
+        Txt("LOG IN WITH YOUR PHONE", 0, 162, 22.0f, kText, 0.5f, 4.0f, IM_COL32(80, 220, 255, 60));
+        const auto line = [&](const std::string& text, float at, ImU32 color) {
+            Txt(text, 0, at, Fit(text, 15.0f, 2 * pw - 40.0f), color, 0.5f);
+        };
+        line("Scan the code with your phone's camera and log in on the page it opens.", 138, kText);
+        if (phone.state == Achievements::PhoneLogin::LoggingIn) {
+            Txt("LOGGING IN...", 0, 0, 24.0f, kCyan, 0.5f, 3.0f);
+        } else if (phone.state == Achievements::PhoneLogin::Failed) {
+            line(phone.msg, 10, kAmber);
+        } else if (phone.size > 0) {
+            // Dark on white, with the four empty modules around it that cameras look for; whole pixels, so no seams.
+            const int modules = phone.size + 8;
+            const float px = std::max(1.0f, std::floor(236.0f * k / float(modules)));
+            const ImVec2 middle = S(0, 2);
+            const ImVec2 corner(std::floor(middle.x - px * modules * 0.5f), std::floor(middle.y - px * modules * 0.5f));
+            list->AddRectFilled(corner, ImVec2(corner.x + px * modules, corner.y + px * modules), IM_COL32_WHITE);
+            for (int my = 0; my < phone.size; ++my) {
+                for (int mx = 0; mx < phone.size;) {
+                    int end = mx;
+                    while (end < phone.size && Achievements::PhoneLoginDark(phone, end, my)) ++end;
+                    if (end == mx) {
+                        ++mx;
+                        continue;
+                    }
+                    list->AddRectFilled(ImVec2(corner.x + px * (mx + 4), corner.y + px * (my + 4)),
+                                        ImVec2(corner.x + px * (end + 4), corner.y + px * (my + 5)), IM_COL32(0, 0, 0, 255));
+                    mx = end;
+                }
+            }
+            line("The phone must be on the same network as this device.  " + std::to_string(phone.secsLeft / 60) + ":" +
+                     (phone.secsLeft % 60 < 10 ? "0" : "") + std::to_string(phone.secsLeft % 60), -134, kTextDim);
+            if (!phone.msg.empty()) line(phone.msg, -152, kAmber);
+#if defined(_WIN32)
+            else line("If Windows asks, allow the game on private networks.", -152, kTextDim);
+#endif
+        }
+        std::string foot = std::string(hints.close) + "  CLOSE";
+        if (phone.state == Achievements::PhoneLogin::Failed) foot = std::string(hints.select) + "  NEW CODE     " + foot;
+        else if (phone.whereCount > 1)
+            foot = std::string(hints.select) + "  NOT OPENING? TRY ADDRESS " + std::to_string(phone.whereN % phone.whereCount + 1) + " OF " +
+                   std::to_string(phone.whereCount) + "     " + foot;
+        Txt(foot, 0, -176, Fit(foot, 11.5f, 2 * pw - 40.0f, 1.5f), kTextDim, 0.5f, 1.5f);
     }
 
     if (g_optChordCapture >= 0) {
@@ -3812,7 +4060,7 @@ void Draw() noexcept {
     if (g_optOpenRequest.exchange(false) && !g_launcher.active && !StartupScreenVisible()) SetOptionsOpen(true);
     if (g_launcher.active) LauncherUpdate();
     // Test runs: OTHERM_TEST_OPTIONS=<page>[,<row>][,quit] opens Options on that page (0 Game, 1 Display, 2 Sound,
-    // 3 Controls, 4 Textures, 5 Saves, 6 Cheats, 7 Mods) and row at presented frame 600, with the quit prompt up for
+    // 3 Controls, 4 Textures, 5 Saves, 6 Cheats, 7 Mods, 8 Achievements) and row at presented frame 600, with the quit prompt up for
     // "quit": screenshots of the menu without scripted presses.
     static const char* testOptions = std::getenv("OTHERM_TEST_OPTIONS");
     if (testOptions != nullptr && g_presentedFrame == 600) {
@@ -3825,12 +4073,14 @@ void Draw() noexcept {
     PollStateHotkeys();
     PollFastForward();
     if (g_optOpen) HandleOptionsInput();
+    if (g_optOpen) Achievements::Idle();  // the game stands still (or has not started): its retraces drive them otherwise
     UpdateGameSpeed();
     DrawFpsOverlay();
     controller_mapping_wizard::Draw();
     ApplyInputBlockState();
     DrawOptionsMenu();
     DrawStateNotice();
+    if (!StartupScreenVisible()) DrawAchievementPopups();
     DrawStartupScreen();
 }
 
