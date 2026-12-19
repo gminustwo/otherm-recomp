@@ -2177,6 +2177,20 @@ std::vector<OptRow> OptionsRows(int tab) {
                                : kNotes[static_cast<size_t>(g_shaderCompilation)]});
         }
         {
+            static const int32_t s_atStart = RuntimeConfigFile::ShaderMemory();
+            const int32_t mode = RuntimeConfigFile::ShaderMemory();
+            std::string value = mode == 1 ? "All" : mode == 2 ? "Fewer" : "Automatic";
+            if (mode == 0 && s_atStart == 0) value += aurora_few_pipelines() ? " (fewer)" : " (all)";
+            if (mode != s_atStart) value += " - after a restart";
+            rows.push_back({"Shaders in memory", value, [](int d) {
+                const int32_t next = Cycle(RuntimeConfigFile::ShaderMemory(), d == 0 ? 1 : d, 3);
+                RuntimeConfigFile::SetShaderMemory(next);
+                RT_LOGF(RT_TAG_RUNTIME, "[settings] shaders in memory: %s\n", RuntimeConfigFile::kShaderMemoryNames[next]);
+            }, "All keeps every compiled shader ready, which can take 1 to 3 GB of RAM. Fewer keeps the ones your game has "
+               "used and reads the others from the drive when a scene needs them. Automatic picks Fewer on a PC with less "
+               "than 14 GB of RAM."});
+        }
+        {
             // Config names as main.cpp's backend table and RuntimeConfigFile::IsSupportedGraphicsApi take them.
 #if defined(__APPLE__)
             static constexpr std::array<const char*, 2> kApis{"auto", "metal"};

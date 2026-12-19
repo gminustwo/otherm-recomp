@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
 
 struct SDL_Window;
 
@@ -117,6 +118,10 @@ struct BlobCacheStats {
   uint64_t hitBytes;
 };
 BlobCacheStats blob_cache_stats() noexcept;
+// Whether Dawn's disk cache holds about what every pipeline leaves there (not deleted since).
+bool blob_cache_on_disk() noexcept;
+// The graphics card, its driver and the API, as one text: the driver's compiled results belong to it.
+std::string adapter_identity();
 // Persists the monolithic Vulkan pipeline cache into the blob cache (no-op elsewhere).
 void serialize_pipeline_caches() noexcept;
 

@@ -19,12 +19,14 @@
 #include <limits>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(__linux__)
 #include <unistd.h>
 #endif
 
+#include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_iostream.h>
 #include <aurora/gfx.h>
 #include <absl/container/flat_hash_map.h>
@@ -54,6 +56,7 @@ constexpr const char* SdlVfsName = "aurora_pipeline_cache_sdl_vfs";
 struct CachedPipeline {
   wgpu::RenderPipeline pipeline;
   uint32_t firstFrameUsed = UINT32_MAX;
+  bool used = false;  // a draw of this PC's asked for it (pipeline_used in the database)
 };
 
 struct PendingPipeline {
@@ -61,6 +64,7 @@ struct PendingPipeline {
   uint32_t firstFrameUsed = UINT32_MAX;
   NewPipelineCallback create;
   bool preload = false;  // from the cache at startup, and no draw has asked for it yet
+  bool discard = false;  // built only so the driver's result is on disk (few_pipelines); let go unless a draw asks
 };
 
 struct PipelineCacheWrite {
@@ -69,6 +73,10 @@ struct PipelineCacheWrite {
   uint32_t configVersion;
   ByteBuffer config;
   uint32_t firstFrameUsed = UINT32_MAX;
+  bool used = false;     // also noted in pipeline_used
+  bool usedOnly = false;  // the row is there already: only pipeline_used
+  std::string note;      // not a pipeline: this value for the note `noteKey`
+  const char* noteKey = nullptr;
 };
 
 struct SdlVfsSqliteFile {
@@ -124,6 +132,23 @@ static bool phone_prewarm() {
   return shortList;
 #endif
 }
+// A PC short of memory keeps fewer pipelines built (GitHub #78, Discussion #79: a 12 GB PC's game took 4.1 GB, most of it
+// the driver's 16,347 pipelines, and reading their 804 MiB back from a cold disk made the first start after a boot very
+// slow). The first start still compiles every one, so the driver's results are on disk, but lets go of those this PC has
+// not drawn with; later starts build the ones it has drawn with and the first of the list, and any other comes from disk
+// when a scene needs it (the ubershader draws meanwhile). aurora_set_pipeline_memory: 0 automatic, 1 all, 2 fewer.
+static std::atomic<int> g_pipelineMemory{0};
+constexpr int FewPipelinesBelowMiB = 14 * 1024;
+constexpr size_t FewPipelinesSeed = 2000;
+static bool few_pipelines() {
+  static const bool few = [] {
+    if (phone_prewarm()) return false;  // has its own short list
+    const int mode = g_pipelineMemory.load(std::memory_order_relaxed);
+    const int ramMiB = SDL_GetSystemRAM();
+    return mode == 2 || (mode == 0 && ramMiB > 0 && ramMiB < FewPipelinesBelowMiB);
+  }();
+  return few;
+}
 static int local_pipeline_cache_schema() { return phone_prewarm() ? PhonePipelineCacheSchema : PipelineCacheSchema; }
 // For synchronous pipeline fallback (OpenGL)
 #ifdef NDEBUG
@@ -139,6 +164,8 @@ static absl::flat_hash_map<PipelineRef, CachedPipeline> g_pipelines;
 static std::deque<PendingPipeline> g_priorityPipelines;
 static std::deque<PendingPipeline> g_backgroundPipelines;
 static absl::flat_hash_set<PipelineRef> g_pendingPipelines;
+static absl::flat_hash_set<PipelineRef> g_wantedPipelines;  // being built to be let go when a draw asked for them
+static std::string g_compiledNote;  // few_pipelines' first pass: what to write down once every pipeline was built
 
 static sqlite3* g_pipelineCacheDb = nullptr;
 static sqlite3_stmt* g_pipelineCacheLoadStmt = nullptr;
@@ -412,8 +439,15 @@ static PipelineCacheWrite make_pipeline_cache_write(ShaderType type, PipelineRef
       .configVersion = config.version,
       .config = ByteBuffer(sizeof(config)),
       .firstFrameUsed = firstFrameUsed,
+      .used = true,
   };
   std::memcpy(write.config.data(), &config, sizeof(config));
+  return write;
+}
+
+static PipelineCacheWrite make_pipeline_used_write(ShaderType type, PipelineRef hash) {
+  PipelineCacheWrite write{.type = type, .hash = hash, .configVersion = 0, .config = ByteBuffer(0)};
+  write.used = write.usedOnly = true;
   return write;
 }
 
@@ -514,12 +548,19 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
     if (pipelineIt != g_pipelines.end()) {
       if (persist && firstFrameUsed < pipelineIt->second.firstFrameUsed) {
         pipelineIt->second.firstFrameUsed = firstFrameUsed;
+        pipelineIt->second.used = true;
         cacheWrite = make_pipeline_cache_write(type, hash, config, firstFrameUsed);
+      } else if (persist && !pipelineIt->second.used) {
+        pipelineIt->second.used = true;
+        cacheWrite = make_pipeline_used_write(type, hash);
       }
     } else if (g_pendingPipelines.contains(hash)) {
       auto* pending = touch_pending_pipeline(hash, g_pipelineFrameActive);
       if (pending != nullptr && !cachePreload) {
         pending->preload = false;
+        pending->discard = false;
+      } else if (pending == nullptr && !cachePreload) {
+        g_wantedPipelines.insert(hash);  // a worker has it: keep it when it is done
       }
       if (pending != nullptr && firstFrameUsed < pending->firstFrameUsed) {
         pending->firstFrameUsed = firstFrameUsed;
@@ -636,6 +677,46 @@ static void pipeline_cache_abort() {
 
 static bool write_pipeline_cache_record(const PipelineCacheWrite& write);
 
+// Small facts kept beside the pipelines: "seed" (the bundled list merged into this database) and "compiled" (the graphics
+// card and driver whose results for every pipeline are on disk).
+static std::string read_pipeline_cache_note(const char* key) {
+  std::string value;
+  sqlite3_stmt* stmt = nullptr;
+  if (sqlite3_prepare_v2(g_pipelineCacheDb, "SELECT value FROM pipeline_notes WHERE key = ?", -1, &stmt, nullptr) == SQLITE_OK) {
+    sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+      if (const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0))) value = text;
+    }
+  }
+  sqlite3_finalize(stmt);
+  return value;
+}
+
+static bool write_pipeline_cache_note(const char* key, const std::string& value) {
+  sqlite3_stmt* stmt = nullptr;
+  bool ok = sqlite3_prepare_v2(g_pipelineCacheDb, "INSERT OR REPLACE INTO pipeline_notes (key, value) VALUES (?, ?)", -1,
+                               &stmt, nullptr) == SQLITE_OK;
+  if (ok) {
+    sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, value.c_str(), -1, SQLITE_TRANSIENT);
+    ok = sqlite3_step(stmt) == SQLITE_DONE;
+  }
+  sqlite3_finalize(stmt);
+  return ok;
+}
+
+static bool write_pipeline_used(PipelineRef hash) {
+  sqlite3_stmt* stmt = nullptr;
+  bool ok = sqlite3_prepare_v2(g_pipelineCacheDb, "INSERT OR IGNORE INTO pipeline_used (hash) VALUES (?)", -1, &stmt,
+                               nullptr) == SQLITE_OK;
+  if (ok) {
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(hash));
+    ok = sqlite3_step(stmt) == SQLITE_DONE;
+  }
+  sqlite3_finalize(stmt);
+  return ok;
+}
+
 static std::string pipeline_cache_seed_path() {
   if (g_config.resourcesPath == nullptr || g_config.resourcesPath[0] == '\0') {
     return InitialPipelineCacheName;
@@ -691,6 +772,17 @@ static void seed_pipeline_cache() {
   }
 
   const auto seedPath = pipeline_cache_seed_path();
+  // Merged once: the same file again changes nothing, and writing its 60 MB of rows at every start took 0.9 s on a fast
+  // PC and far longer from a cold disk (GitHub #78).
+  std::string seedNote;
+  if (SDL_PathInfo info{}; SDL_GetPathInfo(seedPath.c_str(), &info) && info.type == SDL_PATHTYPE_FILE) {
+    seedNote = fmt::format("{}:{}:{}:{}", info.size, info.modify_time, gx::GXPipelineConfigVersion,
+                           clear::ClearPipelineConfigVersion);
+    if (read_pipeline_cache_note("seed") == seedNote) {
+      Log.info("Pipeline cache: the bundled list is in it already");
+      return;
+    }
+  }
   sqlite3* seedDb = open_pipeline_cache_seed_db(seedPath);
   if (seedDb == nullptr) {
     return;
@@ -786,6 +878,7 @@ static void seed_pipeline_cache() {
     }
 
     if (!writeFailed && !readFailed) {
+      if (!seedNote.empty()) write_pipeline_cache_note("seed", seedNote);
       tx.commit();
     }
   }
@@ -860,6 +953,8 @@ static bool prepare_pipeline_cache_db() {
     if (!schemaFailed && !schemaMatch) {
       const auto schemaSql = fmt::format(
           R"(DROP TABLE IF EXISTS pipeline_cache;
+DROP TABLE IF EXISTS pipeline_used;
+DROP TABLE IF EXISTS pipeline_notes;
 CREATE TABLE pipeline_cache (
   type INTEGER NOT NULL,
   hash INTEGER NOT NULL,
@@ -877,6 +972,15 @@ INSERT INTO aurora_schema VALUES ({});)",
       ret = sqlite::exec(g_pipelineCacheDb, schemaSql.c_str());
       if (ret != SQLITE_OK) {
         Log.error("Failed to initialize pipeline cache schema: {}", sqlite3_errmsg(g_pipelineCacheDb));
+        schemaFailed = true;
+      }
+    }
+
+    if (!schemaFailed) {
+      ret = sqlite::exec(g_pipelineCacheDb, "CREATE TABLE IF NOT EXISTS pipeline_used(hash INTEGER PRIMARY KEY);"
+                                            "CREATE TABLE IF NOT EXISTS pipeline_notes(key TEXT PRIMARY KEY, value TEXT NOT NULL);");
+      if (ret != SQLITE_OK) {
+        Log.error("Failed to create the pipeline cache's notes: {}", sqlite3_errmsg(g_pipelineCacheDb));
         schemaFailed = true;
       }
     }
@@ -1024,7 +1128,11 @@ static void pipeline_cache_writer() {
         writeFailed = true;
       } else {
         for (const auto& write : batch) {
-          if (!write_pipeline_cache_record(write)) {
+          const bool written = write.noteKey != nullptr ? write_pipeline_cache_note(write.noteKey, write.note)
+                               : write.usedOnly         ? write_pipeline_used(write.hash)
+                                                        : write_pipeline_cache_record(write) &&
+                                                              (!write.used || write_pipeline_used(write.hash));
+          if (!written) {
             writeFailed = true;
             break;
           }
@@ -1064,6 +1172,12 @@ static void note_pipeline_queue_drained() {
   const auto elapsed =
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - g_prewarmStart);
   const auto stats = webgpu::blob_cache_stats();
+  if (!g_compiledNote.empty()) {
+    PipelineCacheWrite write{.type = ShaderType::GX, .hash = 1, .configVersion = 0, .config = ByteBuffer(0)};
+    write.noteKey = "compiled";
+    write.note = std::exchange(g_compiledNote, {});
+    enqueue_pipeline_cache_write(std::move(write));
+  }
   Log.info("Pipeline prewarm finished: {} pipelines in {:.1f} s (Dawn blob cache: {}/{} hits, {} stores, {:.1f} MiB "
            "loaded)",
            g_prewarmCount.load(), elapsed.count() / 1000.0, stats.hits, stats.lookups, stats.stores,
@@ -1077,7 +1191,8 @@ static void compile_pending_pipeline(PendingPipeline pending) {
     std::lock_guard lock{g_pipelineMutex};
     // Null: a pipeline the driver could not build (only the ubershader's, gx::create_uber_pipeline). It is never
     // ready, so no draw uses it.
-    if (result) {
+    const bool wanted = g_wantedPipelines.erase(pending.hash) != 0;
+    if (result && (!pending.discard || wanted)) {
       const auto [_, inserted] = g_pipelines.try_emplace(pending.hash, CachedPipeline{
                                                                            .pipeline = std::move(result),
                                                                            .firstFrameUsed = pending.firstFrameUsed,
@@ -1286,6 +1401,20 @@ static void load_pipeline_cache_entries(ShaderType type, uint32_t configVersion,
     return;
   }
 
+  // few_pipelines: which of the GX ones stay built (see there), and whether this card's results for all are on disk.
+  const bool few = type == ShaderType::GX && few_pipelines();
+  absl::flat_hash_set<PipelineRef> used;
+  bool onDisk = false;
+  if (few) {
+    sqlite::exec(g_pipelineCacheDb, "SELECT hash FROM pipeline_used", [&used](int, char** values, char**) {
+      used.insert(static_cast<PipelineRef>(std::strtoll(values[0], nullptr, 10)));
+    });
+    const std::string compiled = fmt::format("{}|{}|{}", webgpu::adapter_identity(), configVersion, read_pipeline_cache_note("seed"));
+    onDisk = read_pipeline_cache_note("compiled") == compiled && webgpu::blob_cache_on_disk();
+    if (!onDisk) g_compiledNote = compiled;
+  }
+  size_t position = 0, left = 0, kept = 0;
+
   while ((ret = sqlite3_step(g_pipelineCacheLoadStmt)) == SQLITE_ROW) {
     const auto storedHash = static_cast<PipelineRef>(sqlite3_column_int64(g_pipelineCacheLoadStmt, 0));
     const auto* configBlob = static_cast<const uint8_t*>(sqlite3_column_blob(g_pipelineCacheLoadStmt, 1));
@@ -1326,7 +1455,22 @@ static void load_pipeline_cache_entries(ShaderType type, uint32_t configVersion,
       }
     }
 
+    const bool keep = !few || position < FewPipelinesSeed || used.contains(storedHash);
+    ++position;
+    ++(keep ? kept : left);
+    if (!keep && onDisk) continue;
     find_pipeline_impl(type, config, [=] { return create(config); }, false, firstFrameUsed);
+    if (!keep) {
+      std::scoped_lock guard{g_pipelineMutex};
+      if (!g_backgroundPipelines.empty() && g_backgroundPipelines.back().hash == storedHash) {
+        g_backgroundPipelines.back().discard = true;
+      }
+    }
+  }
+  if (few) {
+    Log.info("Pipeline prewarm: fewer kept in memory ({}): {} built ahead ({} drawn with on this PC before), {} {}",
+             g_pipelineMemory.load(std::memory_order_relaxed) == 2 ? "as set in Options" : "a PC with less than 14 GB of RAM",
+             kept, used.size(), left, onDisk ? "left on disk until a scene needs them" : "compiled once for the disk and let go");
   }
 
   if (ret != SQLITE_DONE) {
@@ -1462,6 +1606,7 @@ void shutdown_pipeline_cache() {
   g_priorityPipelines.clear();
   g_backgroundPipelines.clear();
   g_pendingPipelines.clear();
+  g_wantedPipelines.clear();
 
   queuedPipelines = 0;
   createdPipelines = 0;
@@ -1561,6 +1706,8 @@ void aurora_set_skip_unready_pipelines(const bool enabled) { aurora::gfx::set_sk
 bool aurora_get_skip_unready_pipelines() { return aurora::gfx::skip_unready_pipelines(); }
 
 uint32_t aurora_get_queued_pipeline_count() { return aurora::gfx::queued_pipeline_count(); }
+void aurora_set_pipeline_memory(int mode) { aurora::gfx::g_pipelineMemory.store(mode, std::memory_order_relaxed); }
+bool aurora_few_pipelines() { return aurora::gfx::few_pipelines(); }
 bool aurora_pipeline_prewarm_pending() { return aurora::gfx::g_prewarmPending.load(std::memory_order_acquire); }
 
 void aurora_set_ubershader_mode(AuroraUbershaderMode mode) {

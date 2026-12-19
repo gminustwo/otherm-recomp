@@ -50,6 +50,8 @@ struct RuntimeUserConfig {
     std::optional<bool> skipUnreadyPipelines;
     // [video] shader_compilation: "ubershaders", "skip" or "wait" (what a draw does while its shader compiles)
     std::optional<std::string> shaderCompilation;
+    // [video] shader_memory: "auto", "all" or "fewer" (aurora_set_pipeline_memory; Discussion #79, GitHub #78)
+    std::optional<std::string> shaderMemory;
     std::optional<bool> disableCopyFilter;
     std::optional<int32_t> bloomMode;  // [video] bloom: "on" (default), "native", "blurred", "off" (otherm_bloom.cpp)
     std::optional<std::string> upscaler;      // [video] upscaler: "off" or "fsr" (aurora webgpu/post.cpp)
@@ -619,6 +621,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     if (auto value = FindConfigValue<std::string>(document, "video", "shader_compilation");
         value && (*value == "ubershaders" || *value == "skip" || *value == "wait"))
         config.shaderCompilation = *value;
+    if (auto value = FindConfigValue<std::string>(document, "video", "shader_memory");
+        value && (*value == "auto" || *value == "all" || *value == "fewer"))
+        config.shaderMemory = *value;
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     if (auto value = FindConfigValue<std::string>(document, "video", "bloom")) {
         for (int32_t mode = 0; mode < 4; ++mode) {
@@ -888,6 +893,16 @@ inline bool SetShaderCompilation(const std::string& value) {
     if (value != "ubershaders" && value != "skip" && value != "wait") return false;
     Mutable().shaderCompilation = value;
     return WriteSetting("video", "shader_compilation", FormatString(value));
+}
+
+inline constexpr const char* kShaderMemoryNames[] = {"auto", "all", "fewer"};
+inline int32_t ShaderMemory() {
+    const std::string value = Get().shaderMemory.value_or("auto");
+    return value == "all" ? 1 : value == "fewer" ? 2 : 0;
+}
+inline bool SetShaderMemory(int32_t mode) {
+    Mutable().shaderMemory = kShaderMemoryNames[std::clamp(mode, 0, 2)];
+    return WriteSetting("video", "shader_memory", FormatString(*Get().shaderMemory));
 }
 
 inline bool SetUpscaler(const std::string& value) {
@@ -1598,6 +1613,9 @@ inline void LogLoadedConfig() {
             }
             if (config.shaderCompilation) {
                 std::cout << " shader_compilation=" << *config.shaderCompilation;
+            }
+            if (config.shaderMemory) {
+                std::cout << " shader_memory=" << *config.shaderMemory;
             }
             if (config.fastForwardSpeed) {
                 std::cout << " fast_forward_speed=" << *config.fastForwardSpeed;
