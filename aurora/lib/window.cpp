@@ -13,6 +13,7 @@
 #include <aurora/render_size_limits.hpp>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_render.h>
@@ -131,6 +132,44 @@ void uninstall_window_proc_hook() noexcept {
   g_prevWindowProc = nullptr;
   g_nativeWindowHandle = nullptr;
   g_nativeClientSize.store(0, std::memory_order_release);
+}
+#endif
+
+#if defined(_WIN32)
+// A fullscreen window covers its monitor exactly. After a slow first start on a cold PC one came up shifted until the player
+// switched away and back twice (GitHub #78; how it got there is not known), so it is looked at twice a second, and one
+// found elsewhere on two looks in a row is put back.
+void check_fullscreen_placement() noexcept {
+  static Uint64 s_next = 0;
+  static int s_wrong = 0, s_fixes = 0;
+  const Uint64 now = SDL_GetTicks();
+  if (now < s_next) return;
+  s_next = now + 500;
+  if (g_nativeWindowHandle == nullptr || g_window == nullptr) return;
+  const SDL_WindowFlags flags = SDL_GetWindowFlags(g_window);
+  RECT at{};
+  MONITORINFO monitor{};
+  monitor.cbSize = sizeof(monitor);
+  if ((flags & SDL_WINDOW_FULLSCREEN) == 0 || (flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) != 0 ||
+      !GetWindowRect(g_nativeWindowHandle, &at) ||
+      !GetMonitorInfo(MonitorFromWindow(g_nativeWindowHandle, MONITOR_DEFAULTTONEAREST), &monitor)) {
+    s_wrong = 0;
+    return;
+  }
+  const RECT& full = monitor.rcMonitor;
+  if (EqualRect(&at, &full)) {
+    s_wrong = 0;
+    return;
+  }
+  if (++s_wrong < 2 || s_fixes >= 10) return;
+  s_wrong = 0;
+  ++s_fixes;
+  const BOOL moved = SetWindowPos(g_nativeWindowHandle, nullptr, full.left, full.top, full.right - full.left,
+                                  full.bottom - full.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  Log.warn("The fullscreen window was at {},{} to {},{} instead of {},{} to {},{}: {}", at.left, at.top, at.right, at.bottom,
+           full.left, full.top, full.right, full.bottom, moved ? "put back" : "it could not be moved");
+  g_nativeClientSize.store(0, std::memory_order_release);
+  g_nativeResizePending.store(true, std::memory_order_release);
 }
 #endif
 
@@ -393,6 +432,9 @@ const AuroraEvent* poll_events() {
     handle(event);
   }
   if (gate) input::controllers_unlock();
+#if defined(_WIN32)
+  check_fullscreen_placement();
+#endif
   g_events.push_back(AuroraEvent{
       .type = AURORA_NONE,
   });
@@ -400,6 +442,11 @@ const AuroraEvent* poll_events() {
 }
 
 bool create_window(AuroraBackend backend) {
+#if defined(_WIN32)
+  // A start from a cold disk can keep this thread busy for seconds; Windows would then put a "Not Responding" stand-in in
+  // the window's place, which the switch to fullscreen does not reach (GitHub #78).
+  DisableProcessWindowsGhosting();
+#endif
   SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #if TARGET_OS_IOS || TARGET_OS_TV
   flags |= SDL_WINDOW_FULLSCREEN;
@@ -673,6 +720,15 @@ bool is_presentable() noexcept {
   if (g_config.externalPresentation) return true;
   return g_window != nullptr && !g_backgrounded.load(std::memory_order_acquire) &&
          g_surfaceReady.load(std::memory_order_acquire);
+}
+
+void pump_startup_events() noexcept {
+  if (g_config.externalPresentation || g_window == nullptr) return;
+  static Uint64 s_last = 0;
+  const Uint64 now = SDL_GetTicks();
+  if (now - s_last < 50) return;
+  s_last = now;
+  SDL_PumpEvents();
 }
 
 void pump_events() noexcept {

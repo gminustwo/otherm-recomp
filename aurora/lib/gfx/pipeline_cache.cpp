@@ -26,6 +26,8 @@
 #include <unistd.h>
 #endif
 
+#include "../window.hpp"
+
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_iostream.h>
 #include <aurora/gfx.h>
@@ -829,6 +831,7 @@ static void seed_pipeline_cache() {
     }
 
     while ((ret = sqlite3_step(seedStmt)) == SQLITE_ROW) {
+      window::pump_startup_events();
       const auto typeValue = sqlite3_column_int(seedStmt, 0);
       const auto hashValue = sqlite3_column_int64(seedStmt, 1);
       const auto configVersionValue = sqlite3_column_int(seedStmt, 2);
@@ -1416,6 +1419,7 @@ static void load_pipeline_cache_entries(ShaderType type, uint32_t configVersion,
   size_t position = 0, left = 0, kept = 0;
 
   while ((ret = sqlite3_step(g_pipelineCacheLoadStmt)) == SQLITE_ROW) {
+    window::pump_startup_events();
     const auto storedHash = static_cast<PipelineRef>(sqlite3_column_int64(g_pipelineCacheLoadStmt, 0));
     const auto* configBlob = static_cast<const uint8_t*>(sqlite3_column_blob(g_pipelineCacheLoadStmt, 1));
     const auto configSize = sqlite3_column_bytes(g_pipelineCacheLoadStmt, 1);
