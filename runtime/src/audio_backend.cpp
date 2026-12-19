@@ -4,6 +4,7 @@
 #include "runtime_log.h"
 
 #include <algorithm>
+#include <utility>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -24,6 +25,13 @@ constexpr double kTargetMs = 60.0;
 constexpr double kFastForwardTargetMs = 120.0;
 // Beyond this the new block is dropped (a catch-up after a long stall can add up to 100 ms on top of the target).
 constexpr double kLimitMs = 250.0;
+constexpr double kLimitAboveTargetMs = 130.0;
+// Each gap in the sound that no long stall explains keeps this much more queued from then on, up to kMaxExtraMs, and a
+// minute without one takes kExtraDecayMs back (GitHub #74, #14: crackling that comes back through a whole session).
+constexpr double kExtraPerGapMs = 30.0;
+constexpr double kMaxExtraMs = 120.0;
+constexpr double kExtraDecayMs = 10.0;
+constexpr double kStallMs = 200.0;  // no queue this port keeps rides out a longer pause in the game
 // Largest playback speed change: 0.5% is about a twelfth of a semitone, not heard as pitch. Above twice the target the
 // queue drains faster, up to 1%.
 constexpr double kMaxSlower = 0.005;
@@ -205,8 +213,10 @@ double AudioBackend::BytesPerMsLocked() const {
 // audio already queued is kept, as Dolphin's FIFO does (clearing SDL's whole stream made a severe crackle).
 bool AudioBackend::PutLocked(const void* data, int lenBytes) {
     const int queued = SDL_GetAudioStreamQueued(m_stream);
-    if (queued >= 0 && queued + lenBytes > kLimitMs * BytesPerMsLocked()) {
+    const double limitMs = std::max(kLimitMs, TargetMsLocked(m_fastForward) + kLimitAboveTargetMs);
+    if (queued >= 0 && queued + lenBytes > limitMs * BytesPerMsLocked()) {
         ++m_dropped;
+        ++m_stats.dropped;
         if (!m_reportedDroppedBlock) {  // a drop is audible: report the first one so it is not invisible
             m_reportedDroppedBlock = true;
             RT_LOG(RT_TAG_AUDIO) << "output queue full (" << queued << " bytes); dropping blocks to preserve continuity"
@@ -245,12 +255,51 @@ bool AudioBackend::PutLocked(const void* data, int lenBytes) {
 // (OTHERM_AUDIO_QUEUE_TRACE, NOTES.md 2026-11-23). The target grows with the device's pull: 3 pulls plus 30 ms (100 ms
 // on the Deck; a ~10 ms device keeps 60).
 double AudioBackend::TargetMsLocked(bool fastForward) const {
-    const double target = std::max(kTargetMs, 3.0 * m_deviceBufferMs + 30.0);
+    const double target = std::max(kTargetMs, 3.0 * m_deviceBufferMs + 30.0) + m_extraMs;
     return fastForward ? std::max(kFastForwardTargetMs, target + 60.0) : target;
+}
+
+AudioBackend::QueueStats AudioBackend::TakeQueueStats() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return std::exchange(m_stats, QueueStats{});
+}
+
+// The device ran dry: the player hears a gap. Says so in the log (10 lines a minute) and keeps more queued from now on,
+// unless the game itself stood still that long (a loading stall).
+void AudioBackend::NoteGapLocked(double sinceLastBlockMs) {
+    ++m_starved;
+    ++m_stats.gaps;
+    const auto now = std::chrono::steady_clock::now();
+    const bool stall = sinceLastBlockMs >= kStallMs;
+    if (!stall && !m_fastForward && m_extraMs < kMaxExtraMs) {
+        m_extraMs = std::min(m_extraMs + kExtraPerGapMs, kMaxExtraMs);
+        m_extraSince = now;
+    }
+    if (now - m_gapMinute > std::chrono::minutes(1)) {
+        m_gapMinute = now;
+        m_gapLines = 0;
+    }
+    if (++m_gapLines <= 10) {
+        RT_LOGF(RT_TAG_AUDIO, "[audio] gap in the sound: the device ran dry, %.0f ms after the game's last block%s; keeping "
+                "%.0f ms queued%s\n", sinceLastBlockMs, stall ? " (the game stood still)" : "", TargetMsLocked(m_fastForward),
+                m_gapLines == 10 ? " (no more of these lines for a minute)" : "");
+    }
 }
 
 void AudioBackend::RegulateLocked(int queuedBefore, int queuedAfter) {
     const double bytesPerMs = BytesPerMsLocked();
+    const auto now = std::chrono::steady_clock::now();
+    const double sinceLastBlockMs =
+        m_lastBlock.time_since_epoch().count() != 0 ? std::chrono::duration<double, std::milli>(now - m_lastBlock).count() : 0.0;
+    m_lastBlock = now;
+    if (m_deviceRunning && !m_buffering) {
+        const double beforeMs = queuedBefore / bytesPerMs;
+        if (m_stats.leastMs < 0.0 || beforeMs < m_stats.leastMs) m_stats.leastMs = beforeMs;
+    }
+    if (m_extraMs > 0.0 && now - m_extraSince > std::chrono::minutes(1)) {
+        m_extraMs = std::max(0.0, m_extraMs - kExtraDecayMs);
+        m_extraSince = now;
+    }
     const double targetMs = TargetMsLocked(m_fastForward);
     const double afterMs = queuedAfter / bytesPerMs;
     if (m_buffering) {
@@ -262,7 +311,7 @@ void AudioBackend::RegulateLocked(int queuedBefore, int queuedAfter) {
     } else if (queuedBefore < bytesPerMs && m_deviceRunning) {
         // Under 1 ms left: the device ran dry since the last block, or is about to (it pulls ~10 ms at a time). One
         // short wait now instead of a crackle at every block.
-        ++m_starved;
+        NoteGapLocked(sinceLastBlockMs);
         m_buffering = true;
         ApplyDeviceStateLocked();
     } else {

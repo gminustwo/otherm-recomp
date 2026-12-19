@@ -18,6 +18,7 @@
 #include "platform/host_platform.h"
 #include "runtime_log.h"
 #include "memory_report.h"
+#include "audio_backend.h"
 #include "guest_profiler.h"
 #include <unordered_map>
 #include "recomp_mod_loader.h"
@@ -635,9 +636,12 @@ void StartStallWatchdogOnce() {
                 const double seconds = std::chrono::duration<double>(now - last).count();
                 AuroraPresentTiming present{};
                 aurora_get_present_timing(&present);
-                RT_LOGF(RT_TAG_VI, "[perf] game %.1f FPS; display %.1f FPS, frame time %.1f ms average, %.1f ms p95; %s\n",
+                const AudioBackend::QueueStats sound = AudioBackend::Instance().TakeQueueStats();
+                RT_LOGF(RT_TAG_VI, "[perf] game %.1f FPS; display %.1f FPS, frame time %.1f ms average, %.1f ms p95; %s; sound: "
+                        "%u gap(s), %u block(s) dropped, least %.0f ms queued\n",
                         static_cast<double>(frames - lastFrames) / seconds, present.framesPerSecond,
-                        present.averageFrameTimeMs, present.p95FrameTimeMs, MemoryReport::Describe().c_str());
+                        present.averageFrameTimeMs, present.p95FrameTimeMs, MemoryReport::Describe().c_str(), sound.gaps,
+                        sound.dropped, std::max(0.0, sound.leastMs));
                 last = now;
                 lastFrames = frames;
             }
@@ -1291,6 +1295,18 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
     if (testFreeze.first != 0 && ++testPresented == testFreeze.first) {
         RT_LOGF(RT_TAG_VI, "[test] freezing the game thread for %u ms (OTHERM_TEST_FREEZE)\n", testFreeze.second);
         std::this_thread::sleep_for(std::chrono::milliseconds(testFreeze.second));
+    }
+    // OTHERM_TEST_SLOW_FRAMES=<ms>[:<from>] (tests): the game thread is busy that much longer in every frame, from that
+    // presented frame on, as on a slower PC.
+    static const std::pair<uint32_t, uint32_t> testSlow = [] {
+        const char* v = std::getenv("OTHERM_TEST_SLOW_FRAMES");
+        uint32_t ms = 0, from = 0;
+        if (v != nullptr) std::sscanf(v, "%u:%u", &ms, &from);
+        return std::make_pair(ms, from);
+    }();
+    static uint32_t testSlowPresented = 0;
+    if (testSlow.first != 0 && ++testSlowPresented > testSlow.second) {
+        for (const auto until = Clock::now() + std::chrono::milliseconds(testSlow.first); Clock::now() < until;) {}
     }
     static FrameTimes times;
     const Clock::time_point presentStart = Clock::now();

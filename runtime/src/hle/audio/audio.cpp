@@ -38,7 +38,10 @@ constexpr uint32_t kAIDmaCallbackAddr = 0x80332290u;          // __AID_Callback
 // 8, not 4: a 60 Hz frame is 5.6 blocks, and on a Steam Deck the guest thread (busy ~14 of 16.7 ms) often polls only
 // once a frame, so 4 delivered audio at 72% speed for ~0.8 s, then the backlog in a burst whenever it idled: the
 // queue ran dry and overflowed about once a second (OTHERM_AUDIO_QUEUE_TRACE, NOTES.md 2026-11-23).
-constexpr int kMaxBlocksPerTick = 8;
+// 16, not 8: 8 are 24 ms, so frames longer than that (a game below ~40 FPS, GitHub #74 and #77) made less sound than they
+// lasted, and the queue ran dry about once a second however much it held (34 ms frames: 32 dry-outs in 35 s, 1 with 16).
+// 16 (48 ms) stays well under the 128 ms CRI's music keeps ahead.
+constexpr int kMaxBlocksPerTick = 16;
 
 // save-state format { (StateFingerprint.cmake: changing this text stops older states from loading)
 struct AIDmaState {
