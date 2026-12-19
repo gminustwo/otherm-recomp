@@ -2931,6 +2931,8 @@ constexpr const char* kAnotherGameHelp = " A: another folder.";
 #endif
 // The developer's Buy Me a Coffee page (the README's badge): START's Buy Me a Coffee row opens it in the browser.
 constexpr const char* kBuyMeACoffeeUrl = "https://buymeacoffee.com/rengar";
+// The port's Discord server (the README's badge): START's Discord row opens the invite in the browser.
+constexpr const char* kDiscordUrl = "https://discord.gg/TKyzP4zdD3";
 
 std::vector<OptRow> LauncherStartRows() {
     std::vector<OptRow> rows;
@@ -2965,6 +2967,10 @@ std::vector<OptRow> LauncherStartRows() {
         RuntimeConfigFile::SetShowLauncher(!RuntimeConfigFile::ShowLauncher(true));
     }, "On: this screen comes up before the game boots. Off: the game boots straight away (this screen still comes up "
        "while the game is not set up)."});
+    rows.push_back(ButtonRow("Discord", "", [](int) {
+        RT_LOGF(RT_TAG_RUNTIME, "[launcher] opening the Discord invite\n");
+        if (!SDL_OpenURL(kDiscordUrl)) RT_LOGF(RT_TAG_RUNTIME, "[launcher] the browser didn't open: %s\n", SDL_GetError());
+    }, "Chat and news: opens the Discord invite in your browser. Problems and ideas go on GitHub."));
     rows.push_back(ButtonRow("Buy Me a Coffee", "", [](int) {
         RT_LOGF(RT_TAG_RUNTIME, "[launcher] opening Buy Me a Coffee\n");
         if (!SDL_OpenURL(kBuyMeACoffeeUrl)) RT_LOGF(RT_TAG_RUNTIME, "[launcher] the browser didn't open: %s\n", SDL_GetError());
