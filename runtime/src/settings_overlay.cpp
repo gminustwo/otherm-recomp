@@ -7,6 +7,8 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "game_layout.h"
 #include "standalone_save_state.h"
 #include "settings_overlay.h"
+
+#include "gyro_aim.h"
 #include "audio_backend.h"
 #include "aurora_events.h"
 #include "controller_button_names.h"
@@ -2095,9 +2097,12 @@ std::vector<OptRow> OptionsRows(int tab) {
                ? "Switching between 4:3 and widescreen takes effect the next time the game starts."
            : aspectMode == DisplaySettings::kAspectFill && DisplaySettings::SurfaceWide()
                ? "Fills your wide screen: the game shows more to the sides, and the HUD moves to the edges."
+           : aspectMode == DisplaySettings::kAspectFill && DisplaySettings::SurfaceFilledTall()
+               ? "Fills your 16:10 screen: the game shows a little less to the sides instead of bars. Pick 16:9 for the whole "
+                 "picture with bars."
            : aspectMode == DisplaySettings::kAspectFill
-               ? "On screens wider than 16:9 (21:9, 32:9) the game shows more to the sides. This screen shows 16:9."
-               : "The game's own 4:3 or 16:9 picture. Fill screen shows more to the sides on ultrawide screens."});
+               ? "Fills ultrawide (21:9, 32:9) and 16:10 screens. This screen shows 16:9."
+               : "The game's own 4:3 or 16:9 picture. Fill screen fills ultrawide and 16:10 screens."});
         // What runs can be less than the choice: aurora lowers a rate the screen cannot show.
         const uint32_t chosen = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
         const uint32_t running = aurora_get_frame_interpolation_fps();
@@ -2173,6 +2178,20 @@ std::vector<OptRow> OptionsRows(int tab) {
             }, uberUnavailable ? "This graphics driver can't build the ubershaders, so they're off: an effect the game "
                                  "shows for the first time is missing for a moment while its shader compiles."
                                : kNotes[static_cast<size_t>(g_shaderCompilation)]});
+        }
+        {
+            static const int32_t s_atStart = RuntimeConfigFile::ShaderMemory();
+            const int32_t mode = RuntimeConfigFile::ShaderMemory();
+            std::string value = mode == 1 ? "All" : mode == 2 ? "Fewer" : "Automatic";
+            if (mode == 0 && s_atStart == 0) value += aurora_few_pipelines() ? " (fewer)" : " (all)";
+            if (mode != s_atStart) value += " - after a restart";
+            rows.push_back({"Shaders in memory", value, [](int d) {
+                const int32_t next = Cycle(RuntimeConfigFile::ShaderMemory(), d == 0 ? 1 : d, 3);
+                RuntimeConfigFile::SetShaderMemory(next);
+                RT_LOGF(RT_TAG_RUNTIME, "[settings] shaders in memory: %s\n", RuntimeConfigFile::kShaderMemoryNames[next]);
+            }, "All keeps every compiled shader ready, which can take 1 to 3 GB of RAM. Fewer keeps the ones your game has "
+               "used and reads the others from the drive when a scene needs them. Automatic picks Fewer on a PC with less "
+               "than 14 GB of RAM."});
         }
         {
             // Config names as main.cpp's backend table and RuntimeConfigFile::IsSupportedGraphicsApi take them.
@@ -2584,6 +2603,39 @@ std::vector<OptRow> OptionsRows(int tab) {
         aim.sliderMax = RuntimeConfigFile::kAimSensitivityMax;
         aim.setSlider = setAim;
         rows.push_back(std::move(aim));
+        // Discussion #76.
+        {
+            const bool gyro = RuntimeConfigFile::GyroAim();
+            const std::string source = gyro ? GyroAim::SourceName() : std::string();
+            rows.push_back({"Gyro aiming", OnOff(gyro), [](int) {
+                const bool on = !RuntimeConfigFile::GyroAim();
+                RuntimeConfigFile::SetGyroAim(on);
+                RT_LOGF(RT_TAG_RUNTIME, "[settings] gyro aiming %s\n", on ? "on" : "off");
+            }, gyro && source.empty()
+                   ? "No motion sensor found: the controller has none, or Steam Input keeps it (then use Steam's own gyro "
+                     "settings, or turn Steam Input off for this game)."
+                   : "In first-person view, turning the controller moves the pointer, on top of the stick. Every press of the "
+                     "first-person button starts from the middle." + (source.empty() ? std::string() : " Using " + source + ".")});
+            if (gyro) {
+                const auto setGyro = [](int percent) {
+                    percent = std::clamp((percent + 5) / 10 * 10, 30, int(RuntimeConfigFile::kGyroSensitivityMax));
+                    if (percent == RuntimeConfigFile::GyroSensitivity()) return;
+                    RuntimeConfigFile::SetGyroSensitivity(percent);
+                };
+                OptRow speed{"Gyro sensitivity", Percent(RuntimeConfigFile::GyroSensitivity()),
+                             [setGyro](int d) { setGyro(RuntimeConfigFile::GyroSensitivity() + d * 10); },
+                             "How far the pointer moves when you turn the controller. At 100% it moves across the view as far "
+                             "as the controller turns."};
+                speed.slider = RuntimeConfigFile::GyroSensitivity();
+                speed.sliderMax = RuntimeConfigFile::kGyroSensitivityMax;
+                speed.setSlider = setGyro;
+                rows.push_back(std::move(speed));
+                rows.push_back({"Calibrate the gyro", GyroAim::Calibrating() ? "Hold still..." : "", [](int d) {
+                    if (d == 0) GyroAim::Calibrate();
+                }, "If the pointer drifts by itself: put the controller down, then pick this and leave it for a second. It also "
+                   "happens by itself whenever the controller lies still."});
+            }
+        }
         rows.push_back({"Mouse aims the Wii pointer", OnOff(RuntimeConfigFile::MousePointer(true)), [](int) {
             RuntimeConfigFile::SetMousePointer(!RuntimeConfigFile::MousePointer(true));
         }, "Hold " + Keybinds::KeyLabel(Keybinds::kPoint) + " (First-person view, above) to point at the screen with the "

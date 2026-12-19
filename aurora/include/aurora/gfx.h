@@ -83,6 +83,11 @@ uint32_t aurora_get_queued_pipeline_count();
 // True from the startup prewarm of cached pipelines until they are all built and the Vulkan pipeline cache is saved;
 // that save can hold the device for a few hundred ms, so a startup cover should stay up until this is false.
 bool aurora_pipeline_prewarm_pending();
+// How many compiled pipelines stay in memory: 0 automatic (fewer on a PC with less than 14 GB of RAM), 1 all, 2 fewer (those
+// this PC has drawn with; the others come from the disk cache when a scene needs them). Set it before aurora_initialize.
+void aurora_set_pipeline_memory(int mode);
+// Whether fewer are kept, as decided at the start.
+bool aurora_few_pipelines();
 
 // Ubershaders (lib/gx/ubershader.hpp). HYBRID: a draw whose GX pipeline is still compiling is drawn by one generic
 // shader instead of waiting or being skipped; OFF: aurora_set_skip_unready_pipelines decides; EXCLUSIVE: everything

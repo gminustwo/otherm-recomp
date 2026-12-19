@@ -44,6 +44,8 @@ Settings Latest();
 bool GameWidescreen();
 // The window (or screen) is wider than 16:9, so Fill shows more of the game than 16:9 does.
 bool SurfaceWide();
+// Taller than 16:9 and filled by Fill screen (16:10, 3:2).
+bool SurfaceFilledTall();
 // Render height for a scale (480 lines per 1x).
 float LinesForScale(float renderScale);
 

@@ -1998,6 +1998,7 @@ int RuntimeMain(int argc, char** argv) {
         // The texture packs' first index happens in aurora_initialize; this adds Dolphin's pack when it is on.
         DolphinImport::ApplyTexturePacks();
         settings_overlay::ApplyShaderCompilation();
+        aurora_set_pipeline_memory(RuntimeConfigFile::ShaderMemory());
         const AuroraInfo auroraInfo = aurora_initialize(0, nullptr, &auroraConfig);
         if (auroraInfo.initializationStatus != AURORA_INITIALIZATION_SUCCESS) {
             throw std::runtime_error(auroraInfo.initializationError != nullptr

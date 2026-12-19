@@ -50,6 +50,8 @@ struct RuntimeUserConfig {
     std::optional<bool> skipUnreadyPipelines;
     // [video] shader_compilation: "ubershaders", "skip" or "wait" (what a draw does while its shader compiles)
     std::optional<std::string> shaderCompilation;
+    // [video] shader_memory: "auto", "all" or "fewer" (aurora_set_pipeline_memory; Discussion #79, GitHub #78)
+    std::optional<std::string> shaderMemory;
     std::optional<bool> disableCopyFilter;
     std::optional<int32_t> bloomMode;  // [video] bloom: "on" (default), "native", "blurred", "off" (otherm_bloom.cpp)
     std::optional<std::string> upscaler;      // [video] upscaler: "off" or "fsr" (aurora webgpu/post.cpp)
@@ -109,6 +111,8 @@ struct RuntimeUserConfig {
     std::optional<int32_t> rumbleStrength;  // [controller] rumble_strength, percent 0-200 (Options > Controls)
     // [controller] aim_sensitivity, percent 25-200: how the stick moves the first-person pointer (Options > Controls).
     std::optional<int32_t> aimSensitivity;
+    std::optional<bool> gyroAim;              // [controller] gyro_aim: turning the controller aims in first person (off)
+    std::optional<int32_t> gyroSensitivity;   // [controller] gyro_sensitivity, percent 25-400 (100: as far as it turns)
     std::optional<int32_t> muteHotkey;
     std::optional<int32_t> fastForwardSpeed;  // [game] fast_forward_speed: 2..8 times, 0 = as fast as the PC goes
     std::optional<bool> skipAnyCutscene;      // [game] skip_cutscenes: "any" (default) or "seen" (the game's own rule)
@@ -511,6 +515,8 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.rumbleEnabled = FindConfigValue<bool>(document, "controller", "rumble");
     config.rumbleStrength = FindConfigInt(document, "controller", "rumble_strength");
     config.aimSensitivity = FindConfigInt(document, "controller", "aim_sensitivity");
+    config.gyroAim = FindConfigValue<bool>(document, "controller", "gyro_aim");
+    config.gyroSensitivity = FindConfigInt(document, "controller", "gyro_sensitivity");
     if (auto value = FindConfigInt(document, "audio", "mute_key")) {
         config.muteHotkey = *value;
     }
@@ -615,6 +621,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     if (auto value = FindConfigValue<std::string>(document, "video", "shader_compilation");
         value && (*value == "ubershaders" || *value == "skip" || *value == "wait"))
         config.shaderCompilation = *value;
+    if (auto value = FindConfigValue<std::string>(document, "video", "shader_memory");
+        value && (*value == "auto" || *value == "all" || *value == "fewer"))
+        config.shaderMemory = *value;
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     if (auto value = FindConfigValue<std::string>(document, "video", "bloom")) {
         for (int32_t mode = 0; mode < 4; ++mode) {
@@ -886,6 +895,16 @@ inline bool SetShaderCompilation(const std::string& value) {
     return WriteSetting("video", "shader_compilation", FormatString(value));
 }
 
+inline constexpr const char* kShaderMemoryNames[] = {"auto", "all", "fewer"};
+inline int32_t ShaderMemory() {
+    const std::string value = Get().shaderMemory.value_or("auto");
+    return value == "all" ? 1 : value == "fewer" ? 2 : 0;
+}
+inline bool SetShaderMemory(int32_t mode) {
+    Mutable().shaderMemory = kShaderMemoryNames[std::clamp(mode, 0, 2)];
+    return WriteSetting("video", "shader_memory", FormatString(*Get().shaderMemory));
+}
+
 inline bool SetUpscaler(const std::string& value) {
     if (value != "off" && value != "fsr") return false;
     Mutable().upscaler = value;
@@ -1076,6 +1095,22 @@ inline bool SetAimSensitivity(int32_t percent) {
     percent = std::clamp(percent, kAimSensitivityMin, kAimSensitivityMax);
     Mutable().aimSensitivity = percent;
     return WriteSetting("controller", "aim_sensitivity", std::to_string(percent));
+}
+
+// Gyro aiming (gyro_aim.h). 100%: the pointer moves across the view as far as the controller turns.
+inline constexpr int32_t kGyroSensitivityMin = 25, kGyroSensitivityMax = 400;
+inline bool GyroAim() { return Get().gyroAim.value_or(false); }
+inline bool SetGyroAim(bool on) {
+    Mutable().gyroAim = on;
+    return WriteSetting("controller", "gyro_aim", on ? "true" : "false");
+}
+inline int32_t GyroSensitivity() {
+    return std::clamp(Get().gyroSensitivity.value_or(150), kGyroSensitivityMin, kGyroSensitivityMax);
+}
+inline bool SetGyroSensitivity(int32_t percent) {
+    percent = std::clamp(percent, kGyroSensitivityMin, kGyroSensitivityMax);
+    Mutable().gyroSensitivity = percent;
+    return WriteSetting("controller", "gyro_sensitivity", std::to_string(percent));
 }
 
 inline int32_t MuteHotkey(int32_t fallback) {
@@ -1579,6 +1614,9 @@ inline void LogLoadedConfig() {
             if (config.shaderCompilation) {
                 std::cout << " shader_compilation=" << *config.shaderCompilation;
             }
+            if (config.shaderMemory) {
+                std::cout << " shader_memory=" << *config.shaderMemory;
+            }
             if (config.fastForwardSpeed) {
                 std::cout << " fast_forward_speed=" << *config.fastForwardSpeed;
             }
@@ -1608,6 +1646,9 @@ inline void LogLoadedConfig() {
             }
             if (config.aimSensitivity) {
                 std::cout << " aim_sensitivity=" << *config.aimSensitivity;
+            }
+            if (config.gyroAim.value_or(false)) {
+                std::cout << " gyro_aim=true gyro_sensitivity=" << config.gyroSensitivity.value_or(150);
             }
             if (config.touchpadOptions) {
                 std::cout << " touchpad_options=" << (*config.touchpadOptions ? "true" : "false");

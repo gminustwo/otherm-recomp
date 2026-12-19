@@ -7,6 +7,8 @@
 
 #include <SDL3/SDL_audio.h>
 
+#include <chrono>
+
 class AudioBackend {
 public:
     static AudioBackend& Instance();
@@ -26,6 +28,15 @@ public:
     // Fast-forward: keep a larger cushion queued (its frames are heavier and its delay does not matter).
     void SetFastForward(bool on);
 
+    // Since the last call: times the device ran dry (a gap in the sound), blocks dropped, and the least audio that was
+    // waiting for the device when a block arrived (-1 with no block). The log's [perf] line.
+    struct QueueStats {
+        uint32_t gaps = 0;
+        uint32_t dropped = 0;
+        double leastMs = -1.0;
+    };
+    QueueStats TakeQueueStats();
+
 private:
     AudioBackend() = default;
     ~AudioBackend() = default;
@@ -37,7 +48,8 @@ private:
     void RegulateLocked(int queuedBefore, int queuedAfter);
     void ApplyDeviceStateLocked();
     double BytesPerMsLocked() const;
-    double TargetMsLocked(bool fastForward) const;  // audio kept queued, from the device's pull size
+    double TargetMsLocked(bool fastForward) const;  // audio kept queued, from the device's pull size and past gaps
+    void NoteGapLocked(double sinceLastBlockMs);
     float EffectiveGainLocked() const;
     void ApplyGainLocked();
 
@@ -58,6 +70,12 @@ private:
     float m_ratio = 1.0f;         // playback speed SDL resamples to
     uint32_t m_starved = 0;       // times the device ran dry
     uint32_t m_dropped = 0;       // blocks dropped at the limit
+    QueueStats m_stats;           // since TakeQueueStats
+    double m_extraMs = 0.0;       // added to the target after gaps (NoteGapLocked)
+    std::chrono::steady_clock::time_point m_lastBlock{};  // when the last block arrived
+    std::chrono::steady_clock::time_point m_extraSince{};  // m_extraMs last changed
+    std::chrono::steady_clock::time_point m_gapMinute{};  // the minute m_gapLines counts in
+    int m_gapLines = 0;
     bool m_reportedDroppedBlock = false;
     std::vector<int16_t> m_convertBuffer;
 };

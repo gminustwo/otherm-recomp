@@ -440,6 +440,19 @@ void cache_shutdown() {
   db = nullptr;
 }
 
+bool blob_cache_on_disk() noexcept {
+  if (g_config.cachePath == nullptr) return false;
+  std::error_code ec;
+  const auto path = fs_path_from_string(g_config.cachePath) / "dawn_cache.db";
+  const auto main = std::filesystem::file_size(path, ec);
+  auto log = path;
+  log += "-wal";
+  std::error_code logEc;
+  const auto pending = std::filesystem::file_size(log, logEc);
+  // Every pipeline's shaders come to some 300-800 MB, whatever the API.
+  return (ec ? 0 : main) + (logEc ? 0 : pending) > 100ull * 1024 * 1024;
+}
+
 BlobCacheStats blob_cache_stats() noexcept {
   return BlobCacheStats{
       .lookups = g_lookups.load(std::memory_order_relaxed),

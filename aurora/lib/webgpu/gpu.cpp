@@ -1049,6 +1049,12 @@ bool initialize(AuroraBackend auroraBackend) {
 }
 
 bool device_lost() noexcept { return g_deviceLost.load(std::memory_order_acquire); }
+
+std::string adapter_identity() {
+  const auto text = [](wgpu::StringView view) { return view.IsUndefined() ? std::string() : std::string{std::string_view{view}}; };
+  return fmt::format("{}:{:x}:{:x}:{}:{}", magic_enum::enum_name(g_backendType), g_adapterInfo.vendorID,
+                     g_adapterInfo.deviceID, text(g_adapterInfo.device), text(g_adapterInfo.description));
+}
 void fail_if_device_lost() noexcept {
   // The frontend stops the session at its next owned frame boundary.
   if (g_config.externalPresentation) return;

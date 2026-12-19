@@ -1,5 +1,7 @@
 #include "virtual_remote.h"
 
+#include "gyro_aim.h"
+
 #include "button_icons.h"
 #include "controller_gate.h"
 #include "display_settings.h"
@@ -39,6 +41,8 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+bool OthermOutsidePlay();  // hle/otherm_startup.cpp: no Samus (the title, Game Over)
 
 namespace VirtualRemote {
 namespace {
@@ -442,11 +446,15 @@ Intent ProfileIntent() {
     // button_icons/<style>/marker7 (button_icons.cpp), and aurora reports them drawn in the last frames;
     // they appear only in the menu layouts (option, save, save_dialog, theater, gallery, story). With no pad there are
     // no replaced badges and $menu stays 0. The message icons switch to their menu set with it.
-    const bool menu = !pads.empty() && aurora_button_icon_marker(7);
+    // Outside play (the title, its PLAY / THEATER choices, Game Over) there is no legend to see, but no Samus either, and
+    // accepting and going back is all there is to do: the same buttons then (GitHub #37).
+    const bool legend = aurora_button_icon_marker(7);
+    const bool menu = !pads.empty() && (legend || OthermOutsidePlay());
     static bool s_wasMenu = false;
     if (menu != s_wasMenu) {
         s_wasMenu = menu;
-        RT_LOGF(RT_TAG_CONFIG, "[gamepad] frame %u: $menu = %d\n", unsigned(VI_HLE_PresentedFrames()), int(menu));
+        RT_LOGF(RT_TAG_CONFIG, "[gamepad] frame %u: $menu = %d%s\n", unsigned(VI_HLE_PresentedFrames()), int(menu),
+                menu && !legend ? " (outside play)" : "");
     }
     aurora_set_button_icon_menu(menu);
     const auto read = [menu](SDL_Gamepad* pad, const std::string& name) {
@@ -496,6 +504,11 @@ Intent ProfileIntent() {
     intent.ir[0] = state.ir[0];
     intent.ir[1] = state.ir[1];
     ApplyAimSensitivity(intent.ir);
+    // Gyro aiming moves the pointer on from where the stick holds it, while the remote points (Sample's own test).
+    GyroAim::Update(pads);
+    float turned[2];
+    GyroAim::Offset(std::fabs(intent.pitch) < WiimoteProfile::kIrVisiblePitchRadians, turned);
+    for (int i = 0; i < 2; ++i) intent.ir[i] = std::clamp(intent.ir[i] + turned[i], -1.0f, 1.0f);
     // OTHERM_LOG_AIM=1 (tests): the stick's pointer before and after the sensitivity curve, each time it changes.
     static const bool logAim = std::getenv("OTHERM_LOG_AIM") != nullptr;
     static float s_loggedAim[2] = {2.0f, 2.0f};

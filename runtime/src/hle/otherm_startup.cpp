@@ -40,6 +40,13 @@ bool BootSceneStarted() {
 }
 }  // namespace
 
+// No player object while the game's own code runs: the title, its choices and Game Over (and a loading screen between
+// them). 0x80C7B06C caches the player (rel_805C4158, otherm_cheats.cpp).
+bool OthermOutsidePlay() {
+    uint32_t modules = 0, player = 0;
+    return Memory::TryRead32(0x800030C8u, modules) && modules != 0 && Memory::TryRead32(0x80C7B06Cu, player) && player == 0;
+}
+
 // Each retrace (vi.cpp AdvanceRetrace), before the game reads its controllers for the frame.
 void OthermStartupFrame() {
     if (g_phase == Phase::Done) return;

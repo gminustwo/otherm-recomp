@@ -44,7 +44,7 @@ namespace {
 namespace fs = std::filesystem;
 
 // Bump when the pictures change: every set is drawn again at the next start.
-constexpr int kDrawingVersion = 2;  // 2: the keyboard's set (GitHub #10)
+constexpr int kDrawingVersion = 3;  // 2: the keyboard's set (GitHub #10)
 
 // ---- Pictures ----------------------------------------------------------------------------------------------------
 
@@ -1193,7 +1193,7 @@ void Draw(bool force) {
         };
         for (const Source& src : sources) {
             // Badges and tabs exist only in the menus, so they show the menu buttons; message icons appear in both and
-            // get a menu/ picture where the button differs there; the title is not a menu.
+            // get a menu/ picture where the button differs there, and so does the title, which takes the menu buttons.
             const bool menuOnly = src.kind == Kind::Badge || src.kind == Kind::Tab;
             const auto& labels = menuOnly ? set.menu : set.play;
             const auto label = labels.find(src.button);
@@ -1205,7 +1205,7 @@ void Draw(bool force) {
                     ++written;
             }
             const auto menuLabel = set.menu.find(src.button);
-            if (src.kind == Kind::Text && menuLabel != set.menu.end() &&
+            if ((src.kind == Kind::Text || src.kind == Kind::Title) && menuLabel != set.menu.end() &&
                 (label == labels.end() || menuLabel->second.text != label->second.text))
                 if (const auto img = draw(src, menuLabel->second); img && WritePng(menuDir / src.key, *img)) ++written;
         }

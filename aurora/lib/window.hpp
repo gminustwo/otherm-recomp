@@ -41,6 +41,8 @@ SDL_Renderer* get_sdl_renderer();
 bool is_paused() noexcept;
 bool is_presentable() noexcept;
 void pump_events() noexcept;
+// During long startup work on the window's thread: keeps the window answering (at most every 50 ms).
+void pump_startup_events() noexcept;
 bool native_resize_pending() noexcept;
 bool native_window_size_matches(uint32_t width, uint32_t height) noexcept;
 void set_surface_ready(bool ready) noexcept;
