@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -282,57 +281,6 @@ inline constexpr const char* Describe(HostReadFailure failure) noexcept {
         return "host file did not contain the complete requested range";
     }
     return "unknown host read error";
-}
-
-// Read into private storage first and publish it only after the complete host
-// range has been obtained. Callers can therefore leave a guest DMA destination
-// untouched for every failure, including a host file truncated after indexing.
-inline bool ReadExact(const std::filesystem::path& hostPath,
-                      uint64_t offset,
-                      uint32_t length,
-                      std::vector<uint8_t>& destination,
-                      HostReadFailure& failure) {
-    failure = HostReadFailure::None;
-
-    std::ifstream file(hostPath, std::ios::binary);
-    if (!file.is_open()) {
-        failure = HostReadFailure::MissingFile;
-        return false;
-    }
-
-    file.seekg(0, std::ios::end);
-    const std::streamoff fileSize = file.tellg();
-    if (fileSize < 0 ||
-        offset > static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max()) ||
-        offset >= static_cast<uint64_t>(fileSize)) {
-        failure = HostReadFailure::BadOffset;
-        return false;
-    }
-
-    const uint64_t remaining = static_cast<uint64_t>(fileSize) - offset;
-    if (static_cast<uint64_t>(length) > remaining) {
-        failure = HostReadFailure::ShortRead;
-        return false;
-    }
-
-    std::vector<uint8_t> staged(length);
-    file.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-    if (!file) {
-        failure = HostReadFailure::BadOffset;
-        return false;
-    }
-
-    if (length != 0) {
-        file.read(reinterpret_cast<char*>(staged.data()),
-                  static_cast<std::streamsize>(length));
-        if (file.gcount() != static_cast<std::streamsize>(length)) {
-            failure = HostReadFailure::ShortRead;
-            return false;
-        }
-    }
-
-    destination = std::move(staged);
-    return true;
 }
 
 } // namespace DvdReadContract

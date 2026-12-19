@@ -10,6 +10,7 @@
 // RAM: the game brackets them with DCInvalidateRange (not a flush), so the GX
 // layer's caches must be notified explicitly that these bytes changed.
 extern "C" void GxNotifyGuestRamDmaWrite(uint32_t addr, uint32_t size);
+#include "hle/storage/disc_reader.h"
 #include "hle/storage/riivolution.h"
 #include "ppc_runtime.h"
 #include "recomp_mod_loader.h"
@@ -99,47 +100,18 @@ struct FstFileEntry {
 static std::vector<DVDFileEntry> g_fileEntries;
 
 // ============================================================================
-// Host read cache
+// Host reads
 // ============================================================================
 
-// The game's reads (course and object archives, and the music it streams while playing) run on the
-// one host thread every guest thread shares, so a slow read stalls the frame. Each read used to open
-// the file again, which on a busy PC (antivirus and sync filters, a hard disk) took long enough to
-// drop frames during play. On Windows the whole disc (about 340 MB) is read into memory once, on a
-// background thread at the lowest I/O priority, and reads are then served from it. Phones keep
-// reading from flash, which is fast and has less memory to spare.
 namespace {
 
-using FileBytes = std::shared_ptr<const std::vector<uint8_t>>;
-std::mutex g_readCacheMutex;
-std::unordered_map<fs::path::string_type, FileBytes> g_readCache;
 std::atomic<uint64_t> g_dvdReadNanos{0};
 std::atomic<uint32_t> g_dvdReads{0};
-
-FileBytes CachedFile(const fs::path& path) {
-    std::lock_guard lock(g_readCacheMutex);
-    const auto it = g_readCache.find(path.native());
-    return it != g_readCache.end() ? it->second : nullptr;
-}
 
 bool ReadHostFile(const fs::path& path, uint64_t offset, uint32_t length, std::vector<uint8_t>& destination,
                   DvdReadContract::HostReadFailure& failure) {
     const auto start = std::chrono::steady_clock::now();
-    bool ok = false;
-    if (const FileBytes bytes = CachedFile(path)) {
-        failure = DvdReadContract::HostReadFailure::None;
-        if (offset >= bytes->size()) {
-            failure = DvdReadContract::HostReadFailure::BadOffset;
-        } else if (length > bytes->size() - offset) {
-            failure = DvdReadContract::HostReadFailure::ShortRead;
-        } else {
-            destination.assign(bytes->begin() + static_cast<std::ptrdiff_t>(offset),
-                               bytes->begin() + static_cast<std::ptrdiff_t>(offset + length));
-            ok = true;
-        }
-    } else {
-        ok = DvdReadContract::ReadExact(path, offset, length, destination, failure);
-    }
+    const bool ok = DiscReader::Read(path, offset, length, destination, failure);
     g_dvdReadNanos.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                        std::chrono::steady_clock::now() - start)
                                                        .count()),
@@ -148,46 +120,15 @@ bool ReadHostFile(const fs::path& path, uint64_t offset, uint32_t length, std::v
     return ok;
 }
 
-void StartReadCachePreload() {
-#if defined(_WIN32)
-    constexpr uint64_t kCacheLimitBytes = 1ull << 30;  // mods can be larger than the disc; stop at 1 GiB
+// The files the game opens for a room or a menu, in the disc's order; the movies are read ahead while they play.
+void WarmUpDiscFiles() {
     std::vector<fs::path> paths;
     for (const DVDFileEntry& entry : g_fileEntries) {
-        if (!entry.isDirectory && entry.size > 0) {
+        if (!entry.isDirectory && entry.size > 0 && entry.hostPath.extension() != ".sfd") {
             paths.push_back(entry.hostPath);
         }
     }
-    std::thread([paths = std::move(paths)] {
-        ::SetThreadPriority(::GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
-        const auto start = std::chrono::steady_clock::now();
-        uint64_t total = 0;
-        size_t files = 0;
-        for (const fs::path& path : paths) {
-            std::error_code ec;
-            const uint64_t size = fs::file_size(path, ec);
-            if (ec || size == 0 || total + size > kCacheLimitBytes || CachedFile(path)) {
-                continue;
-            }
-            std::ifstream file(path, std::ios::binary);
-            auto bytes = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(size));
-            if (!file.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(size))) {
-                continue;
-            }
-            {
-                std::lock_guard lock(g_readCacheMutex);
-                g_readCache.emplace(path.native(), std::move(bytes));
-            }
-            total += size;
-            ++files;
-        }
-        ::SetThreadPriority(::GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
-        RT_LOG(RT_TAG_DVD) << "read cache: " << files << " file(s), " << (total >> 20) << " MiB in "
-                           << std::chrono::duration_cast<std::chrono::milliseconds>(
-                                  std::chrono::steady_clock::now() - start)
-                                  .count()
-                           << " ms" << std::endl;
-    }).detach();
-#endif
+    DiscReader::WarmUp(std::move(paths));
 }
 
 }  // namespace
@@ -994,7 +935,7 @@ extern "C" void DVDInit_800E0B50()
               << (g_fileEntries.size() - vanillaEntryCount) << " overlay registration(s) from "
               << overlays.size() << " root(s)" << std::endl;
 
-    StartReadCachePreload();
+    WarmUpDiscFiles();
 
     // Load FST mapping so real files keep their physical disc extents.
     LoadFstIndex();
