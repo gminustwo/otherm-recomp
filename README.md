@@ -1,6 +1,6 @@
 [![release](https://img.shields.io/github/v/release/gminustwo/otherm-recomp?filter=v%2A&sort=semver&display_name=tag&label=release&color=orange)](https://github.com/gminustwo/otherm-recomp/releases/latest)
 [![downloads](https://img.shields.io/github/downloads/gminustwo/otherm-recomp/total?label=downloads&color=brightgreen)](https://github.com/gminustwo/otherm-recomp/releases)
-[![Discord](https://img.shields.io/discord/1574161125094850682?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/ggvx7hnPzY)
+[![Discord](https://img.shields.io/discord/1565552459299160188?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/TKyzP4zdD3)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rengar)
 
 # Other M Recompiled
@@ -221,7 +221,8 @@ An update replaces only the app and keeps all of it.
 
 Every start opens the start screen, in the style of the game's menus, before the game boots: **Play** starts the
 game, **Game files** says where the game's files are and sets them up from another folder, LB / RB reach the Options
-pages, **Buy Me a Coffee** opens the developer's support page in your browser, and **Quit** closes it. It works with a controller (A picks, B goes back or up a folder), the keyboard and the
+pages, **Discord** opens the invite to the Discord server in your browser, **Buy Me a Coffee** the developer's support
+page, and **Quit** closes it. It works with a controller (A picks, B goes back or up a folder), the keyboard and the
 mouse. To boot straight into the game, turn **Start screen** off (on the start screen, or in Options > Game), or
 start the program with `--play` (for example in a Steam shortcut's launch options). While the game is not set up,
 the start screen comes up anyway.
