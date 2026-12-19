@@ -2097,9 +2097,12 @@ std::vector<OptRow> OptionsRows(int tab) {
                ? "Switching between 4:3 and widescreen takes effect the next time the game starts."
            : aspectMode == DisplaySettings::kAspectFill && DisplaySettings::SurfaceWide()
                ? "Fills your wide screen: the game shows more to the sides, and the HUD moves to the edges."
+           : aspectMode == DisplaySettings::kAspectFill && DisplaySettings::SurfaceFilledTall()
+               ? "Fills your 16:10 screen: the game shows a little less to the sides instead of bars. Pick 16:9 for the whole "
+                 "picture with bars."
            : aspectMode == DisplaySettings::kAspectFill
-               ? "On screens wider than 16:9 (21:9, 32:9) the game shows more to the sides. This screen shows 16:9."
-               : "The game's own 4:3 or 16:9 picture. Fill screen shows more to the sides on ultrawide screens."});
+               ? "Fills ultrawide (21:9, 32:9) and 16:10 screens. This screen shows 16:9."
+               : "The game's own 4:3 or 16:9 picture. Fill screen fills ultrawide and 16:10 screens."});
         // What runs can be less than the choice: aurora lowers a rate the screen cannot show.
         const uint32_t chosen = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
         const uint32_t running = aurora_get_frame_interpolation_fps();

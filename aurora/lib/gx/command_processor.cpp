@@ -501,6 +501,9 @@ std::atomic<bool> g_wideGameNative{false};
 // Other M: a movie is up (AuroraSetFullScreenMovie): the bars beside a full-screen picture are black, not its edges.
 std::atomic<bool> g_fullScreenMovie{false};
 static float g_othermProjWiden = 1.f;  // the horizontal factor the current projection was widened by
+// The vertical one, on a screen taller than 16:9 (16:10, Discussion #75): the game draws its 3D view in the screen's shape
+// there too, and its 16:9 layers keep their shape by being lower than the screen instead of narrower.
+static float g_othermProjLower = 1.f;
 float g_othermScreenWiden = 1.f;        // the same for the last screen-sized 16:9 view (texture copies use it)
 
 static void apply_xf_projection() {
@@ -543,19 +546,25 @@ static void apply_xf_projection() {
   } else if (wide <= 0.0f) {
     g_othermScreenWiden = 1.0f;
   }
+  float lower = 1.0f;
+  if (gameNative && widen > 1.0f) {
+    lower = 1.0f / widen;
+    widen = 1.0f;
+  }
   g_othermProjWiden = widen;
+  g_othermProjLower = lower;
   proj.m0[0] = raw[0] * widen;
-  proj.m1[1] = raw[2];
+  proj.m1[1] = raw[2] * lower;
   proj.m2[2] = raw[4];
   proj.m2[3] = raw[5];
 
   if (g_gxState.projType == GX_ORTHOGRAPHIC) {
     proj.m0[3] = raw[1] * widen;
-    proj.m1[3] = raw[3];
+    proj.m1[3] = raw[3] * lower;
     proj.m3[3] = 1.0f;
   } else {
     proj.m0[2] = raw[1] * widen;
-    proj.m1[2] = raw[3];
+    proj.m1[2] = raw[3] * lower;
     proj.m3[2] = -1.0f;
   }
 
@@ -3049,6 +3058,7 @@ static void update_zfreeze_reference(GXPrimitive prim, GXVtxFmt fmt, const u8* v
   const auto& P = g_gxState.xfProjection;
   const bool perspective = g_gxState.projType == GX_PERSPECTIVE;
   const float widen = g_othermProjWiden;
+  const float lower = g_othermProjLower;
   float ndc[3][3];
   for (u32 k = 0; k < 3; ++k) {
     const u8* v = verts + tri[k] * vtxSize;
@@ -3080,6 +3090,7 @@ static void update_zfreeze_reference(GXPrimitive prim, GXVtxFmt fmt, const u8* v
       out[2] = P[4] * vz + P[5];
     }
     out[0] *= widen;
+    out[1] *= lower;
   }
   const float* a = ndc[0];
   const float* b = ndc[1];
@@ -3306,8 +3317,9 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
   // margins black; the camera widening still applies to everything else.
   bool fullScreenQuad = false;
   bool pictureEdges = false;    // Other M: fill the bars beside a full-screen picture with its edge columns
-  float pictureEdge[2] = {};    // the picture's left and right edge in the game's NDC
-  if (g_othermProjWiden != 1.f && prim == GX_QUADS && vtxCount == 4) {
+  float pictureEdge[2] = {};    // the picture's left and right edge in the game's NDC (lowered: bottom and top)
+  const bool lowered = g_othermProjLower != 1.f;
+  if ((g_othermProjWiden != 1.f || lowered) && prim == GX_QUADS && vtxCount == 4) {
     float e[7];
     // Only quads that match the view sideways (fills, curtains, cards); bigger ones (close-up sprites) keep the widening.
     fullScreenQuad = otherm_draw_ndc_extent(fmt, data + pos, vtxCount, vtxSize, bigEndian, e) && e[0] <= -0.99f &&
@@ -3320,8 +3332,8 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
       const bool picture = !additive && samples_screen_picture();
       if (picture && g_gxState.projType == GX_ORTHOGRAPHIC) {
         pictureEdges = true;
-        pictureEdge[0] = e[0];
-        pictureEdge[1] = e[2];
+        pictureEdge[0] = lowered ? e[1] : e[0];
+        pictureEdge[1] = lowered ? e[3] : e[2];
         g_gxState.stateDirty = true;  // drawn three times with other projections: never merged
       }
       // Each kind once: which full-screen quads keep their shape and which cover the screen.
@@ -3420,6 +3432,8 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
     const auto& raw = g_gxState.xfProjection;
     g_gxState.proj.m0[0] = raw[0];
     (g_gxState.projType == GX_ORTHOGRAPHIC ? g_gxState.proj.m0[3] : g_gxState.proj.m0[2]) = raw[1];
+    g_gxState.proj.m1[1] = raw[2];
+    (g_gxState.projType == GX_ORTHOGRAPHIC ? g_gxState.proj.m1[3] : g_gxState.proj.m1[2]) = raw[3];
   }
   handle_draw_unmerged(prim, fmt, vtxCount, vertRange,
                        matrixUsage.mask, matrixUsage.topologySignature,
@@ -3436,7 +3450,9 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
     const auto& raw = g_gxState.xfProjection;
     const auto rtSize = gfx::get_render_target_size();
     const auto rtW = static_cast<s32>(rtSize.x), rtH = static_cast<s32>(rtSize.y);
-    const s32 barPx = std::min(rtW / 2, static_cast<s32>(std::ceil((1.0f - g_othermProjWiden) * 0.5f * rtW)) + 1);
+    const s32 across = lowered ? rtH : rtW;
+    const s32 barPx = std::min(across / 2, static_cast<s32>(std::ceil((1.0f - (lowered ? g_othermProjLower : g_othermProjWiden)) *
+                                                                      0.5f * across)) + 1);
     const gfx::ClipRect savedScissor = g_gxState.renderScissor;
     const auto intersect = [&](gfx::ClipRect r) {
       const s32 x0 = std::max(r.x, savedScissor.x), y0 = std::max(r.y, savedScissor.y);
@@ -3455,15 +3471,22 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
       }
     }
     for (int side = -1; side <= 1 && barPx > 0; side += 2) {
-      const gfx::ClipRect bar = intersect(side < 0 ? gfx::ClipRect{0, 0, barPx, rtH} : gfx::ClipRect{rtW - barPx, 0, barPx, rtH});
+      // Lowered: the bars are above (NDC +1) and below (-1) the picture, and take its first and last row.
+      const gfx::ClipRect bar = intersect(lowered ? (side > 0 ? gfx::ClipRect{0, 0, rtW, barPx} : gfx::ClipRect{0, rtH - barPx, rtW, barPx})
+                                          : side < 0 ? gfx::ClipRect{0, 0, barPx, rtH} : gfx::ClipRect{rtW - barPx, 0, barPx, rtH});
       if (movie) {
         gfx::push_color_fill(bar, Vec4<float>{0.f, 0.f, 0.f, 1.f});
         continue;
       }
       if (bar.width <= 0 || bar.height <= 0 || !admit_draw(prim, fmt, vtxCount, 0)) continue;
       g_gxState.proj = widenedProj;
-      g_gxState.proj.m0[0] = raw[0] * kSqueeze;
-      g_gxState.proj.m0[3] = kSqueeze * (raw[1] - pictureEdge[side < 0 ? 0 : 1]) + static_cast<float>(side);
+      if (lowered) {
+        g_gxState.proj.m1[1] = raw[2] * kSqueeze;
+        g_gxState.proj.m1[3] = kSqueeze * (raw[3] - pictureEdge[side < 0 ? 0 : 1]) + static_cast<float>(side);
+      } else {
+        g_gxState.proj.m0[0] = raw[0] * kSqueeze;
+        g_gxState.proj.m0[3] = kSqueeze * (raw[1] - pictureEdge[side < 0 ? 0 : 1]) + static_cast<float>(side);
+      }
       set_render_scissor(bar);
       g_gxState.stateDirty = true;
       handle_draw_unmerged(prim, fmt, vtxCount, vertRange, 0, 0, 0, false);

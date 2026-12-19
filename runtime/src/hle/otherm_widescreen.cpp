@@ -71,7 +71,7 @@ constexpr uint32_t kViewAspect = 0x80B54CB0u;  // f32 16/9: the scene camera's a
 constexpr float kGameAspect = 16.0f / 9.0f;
 // What this file may find there: the game's 16:9, or a wider value this run (or the run a save state came from)
 // wrote. Anything else is not the camera's aspect (game.rel not loaded yet, another revision): left alone.
-constexpr float kLowest = kGameAspect - 0.001f;
+constexpr float kLowest = 1.5f - 0.001f;  // 3:2, the tallest shape Fill fills (display_settings.cpp)
 constexpr float kHighest = 6.0f;
 
 // The game's camera objects: a manager at 0x80C92810 (rel bss; rel_807E60CC, rel_807E69AC and the other camera code
@@ -132,6 +132,11 @@ DrawKey g_drawing = 0;  // 0: no layout drawing
 // position matrix is widened by this factor (1 / aurora's narrowing), so aurora's narrowing cancels whatever the
 // screen's shape. 0: not stretched. g_noticePanes: the controller notice, stretched pane by pane (NoticeKeepsShape).
 float g_stretch = 0.0f;
+// The same downward on a screen taller than 16:9 (16:10), where aurora lowers the 16:9 layers instead. g_bandLayoutHeight:
+// in a menu, a pane as high as its layout (a backdrop) is stretched; 0: none.
+float g_stretchY = 0.0f;
+float g_bandStretchY = 0.0f;
+float g_bandLayoutHeight = 0.0f;
 bool g_noticePanes = false;
 // The visor in a menu (the pause map and its pages) is stretched as in play. The BACK / SELECT badges in its lower
 // corners are panes of one of its layouts (after the full-screen `back_color`: `button_1`, `button_2`,
@@ -400,6 +405,9 @@ void FinishLayoutDraw() {
     g_drawing = 0;
     g_drawingKind = LayoutKind::Unknown;
     g_stretch = 0.0f;
+    g_stretchY = 0.0f;
+    g_bandStretchY = 0.0f;
+    g_bandLayoutHeight = 0.0f;
     g_noticePanes = false;
     g_visorMenu = false;
     g_backdropLayout = false;
@@ -503,7 +511,7 @@ float g_portAspects[8] = {};
 int g_portAspectCount = 0;
 
 void RememberPortAspect(float aspect) {
-    if (aspect <= kGameAspect + 0.001f) {
+    if (std::fabs(aspect - kGameAspect) < 0.001f) {
         return;
     }
     for (int i = 0; i < g_portAspectCount; ++i) {
@@ -551,12 +559,14 @@ void Apply(float aspect) {
         return;
     }
     RememberPortAspect(current);  // a state saved with another width brings it here
-    const float want = aspect > kGameAspect ? std::fmin(aspect, kHighest) : kGameAspect;
+    const float want = aspect > 0.0f ? std::clamp(aspect, kLowest, kHighest) : kGameAspect;
     if (std::fabs(current - want) > 1e-5f) {
         Memory::WriteFloat32(kViewAspect, want);
         RememberPortAspect(want);
         RT_LOGF(RT_TAG_VI, "display: 3D view aspect %.3f (was %.3f)%s\n", want, current,
-                want > kGameAspect ? ", wider than 16:9: more to the sides" : ", the game's own 16:9");
+                want > kGameAspect + 0.001f   ? ", wider than 16:9: more to the sides"
+                : want < kGameAspect - 0.001f ? ", taller than 16:9: a little less to the sides"
+                                              : ", the game's own 16:9");
     }
     g_gameAspect.store(want, std::memory_order_relaxed);
     // Camera objects made before the change (or brought by a state) still hold the old aspect.
@@ -581,6 +591,45 @@ float GameAspect() {
     return g_gameAspect.load(std::memory_order_relaxed);
 }
 
+// OnProjection on a screen taller than 16:9: aurora draws the 16:9 layers at `lower` of the screen's height, in the middle.
+// The HUD's edge layouts go to the top or bottom edge, what follows the view lands where it is on the full height, and
+// the visor and menu backdrops cover the screen, as the sides are handled on a wider one.
+static void PlaceOnTallScreen(DrawKey key, uint32_t layout, float m[16], bool orthographic, float lower) {
+    float halfWidth = Memory::Contains(layout + kLayoutWidth, 8) ? Memory::ReadFloat32(layout + kLayoutWidth) * 0.5f : 0.0f;
+    if (!(halfWidth > 1.0f && halfWidth < 10000.0f)) halfWidth = orthographic ? 1.0f / std::fabs(m[0]) : 427.0f;
+    if (g_drawingKind == LayoutKind::Notice) {
+        if (orthographic) {
+            g_stretchY = 1.0f / lower;
+            g_noticePanes = true;
+        }
+        return;
+    }
+    if (IsVisor(key)) {
+        g_lastVisorFrame = g_frameNo;
+        if (orthographic) {
+            g_stretchY = 1.0f / lower;
+            g_visorMenu = MenuUp();
+        }
+        return;
+    }
+    if (orthographic && MenuUp()) {
+        g_bandStretchY = 1.0f / lower;
+        g_bandLayoutHeight = Memory::ReadFloat32(layout + kLayoutWidth + 4u);
+    }
+    const int anchor = DecideAnchor(key, halfWidth);
+    const auto last = g_spreadLastFrame.find(key);
+    if (anchor == kKeep || last == g_spreadLastFrame.end() || last->second.Empty()) return;
+    const float middle = 0.5f * (last->second.minY + last->second.maxY);
+    const float c = orthographic ? m[5] * middle + m[7] : middle / 240.0f;  // the layout's middle in the game's NDC
+    const float d = (anchor == kFollow ? c : std::copysign(1.0f, c)) * (1.0f / lower - 1.0f);
+    if (anchor == kFollow && !orthographic) return;
+    if (orthographic) {
+        m[7] += d;  // y_ndc = m5 y + m7
+    } else {
+        m[6] -= d;  // y_ndc = (m5 y + m6 z) / -z
+    }
+}
+
 void OnProjection(uint32_t lr, uint32_t layout, float m[16], bool orthographic, float viewportW, float viewportH) {
     FinishLayoutDraw();
     if ((lr != kLayoutOrthoReturn && lr != kLayoutPerspectiveReturn) || layout == 0) {
@@ -592,6 +641,13 @@ void OnProjection(uint32_t lr, uint32_t layout, float m[16], bool orthographic, 
     g_drawingKind = kind != g_layoutKind.end() ? kind->second : LayoutKind::Unknown;
     g_spreadThisFrame.try_emplace(key);
     const float wide = g_wideAspect;
+    if (wide > 0.0f && wide < kGameAspect - 0.001f && m[0] != 0.0f && m[5] != 0.0f && viewportW >= 600.0f && viewportH >= 440.0f) {
+        const float shape = std::fabs(m[5] / m[0]);
+        if ((shape > 1.68f && shape < 1.88f) || (orthographic && shape > 1.30f && shape < 1.37f)) {
+            PlaceOnTallScreen(key, layout, m, orthographic, wide / (shape > 1.5f ? shape : kGameAspect));
+        }
+        return;
+    }
     if (wide <= kGameAspect + 0.001f || m[0] == 0.0f || m[5] == 0.0f || viewportW < 600.0f || viewportH < 440.0f) {
         return;
     }
@@ -665,7 +721,8 @@ void OnPositionMatrix(float m[12], uint32_t matrixAddress) {
     const float x = m[3], y = m[7];
     if (g_panes.size() < 256) g_panes.emplace_back(x, y);
     const bool wantName = g_drawingKind == LayoutKind::Unknown || g_noticePanes || g_visorMenu || g_bandStretch > 0.0f;
-    const uint32_t pane = (g_dumpFrame || wantName || g_bandStretch > 0.0f) ? PaneAt(matrixAddress) : 0;
+    const uint32_t pane =
+        (g_dumpFrame || wantName || g_bandStretch > 0.0f || g_bandStretchY > 0.0f) ? PaneAt(matrixAddress) : 0;
     const std::string name = pane != 0 && wantName ? PaneName(pane) : std::string();
     if (g_drawingKind == LayoutKind::Unknown && !name.empty() && g_classNames.size() < 128) {
         g_classNames.push_back(name);
@@ -689,6 +746,21 @@ void OnPositionMatrix(float m[12], uint32_t matrixAddress) {
     }
     if (g_bandStretch > 0.0f && name == "back_color") {
         g_backdropLayout = true;
+    }
+    if (g_stretchY > 0.0f || g_bandStretchY > 0.0f) {
+        if (g_visorMenu && VisorBadge(name)) {
+            m[7] += (g_stretchY - 1.0f) * y;  // down with the frame's corner, its shape kept
+            return;
+        }
+        float down = g_stretchY > 0.0f && !(g_noticePanes && NoticeKeepsShape(name)) ? g_stretchY : 0.0f;
+        if (down == 0.0f && g_bandStretchY > 0.0f && pane != 0 && g_bandLayoutHeight > 1.0f &&
+            std::fabs(Memory::ReadFloat32(pane + 0x50) * Memory::ReadFloat32(pane + 0x48)) >= g_bandLayoutHeight - 1.0f) {
+            down = g_bandStretchY;  // a backdrop as high as the screen
+        }
+        if (down > 0.0f) {
+            for (int i = 4; i < 8; ++i) m[i] *= down;
+        }
+        return;
     }
     const float badgeStretch = g_visorMenu ? g_stretch : g_backdropLayout ? g_bandStretch : 0.0f;
     if (badgeStretch > 0.0f && VisorBadge(name)) {

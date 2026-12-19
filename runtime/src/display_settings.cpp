@@ -37,9 +37,16 @@ int32_t EffectiveAspect(int32_t aspect) {
     return g_bootWidescreen ? aspect : kAspect4x3;
 }
 
-bool SurfaceWiderThan169() {
-    return g_surfaceWidth != 0 && g_surfaceHeight != 0 &&
-           static_cast<float>(g_surfaceWidth) / static_cast<float>(g_surfaceHeight) > kRatio16x9;
+// Fill draws the game's view in the surface's own shape: wider than 16:9, or taller down to 3:2 (16:10, a Steam Deck;
+// Discussion #75). Anything taller keeps 16:9 with bars: too much of the sides would go.
+constexpr float kTallestFill = 1.5f;
+bool SurfaceFillable() {
+    if (g_surfaceWidth == 0 || g_surfaceHeight == 0) return false;
+    const float ratio = static_cast<float>(g_surfaceWidth) / static_cast<float>(g_surfaceHeight);
+    return ratio > kRatio16x9 || (ratio < kRatio16x9 - 0.01f && ratio >= kTallestFill - 0.001f);
+}
+bool SurfaceTall() {
+    return static_cast<float>(g_surfaceWidth) / static_cast<float>(g_surfaceHeight) < kRatio16x9;
 }
 
 // Render scale 0 ("match screen resolution"): exactly as many lines as the picture is tall on the
@@ -50,7 +57,7 @@ float RenderLines(float renderScale, int32_t aspect) {
         return LinesForScale(renderScale);
     }
     const float w = static_cast<float>(g_surfaceWidth), h = static_cast<float>(g_surfaceHeight);
-    const bool fillsSurface = aspect == kAspectFill && SurfaceWiderThan169();
+    const bool fillsSurface = aspect == kAspectFill && SurfaceFillable();
     const float pictureAspect = aspect == kAspect4x3 ? 4.0f / 3.0f : aspect == kAspectCinematic ? kRatioCinematic : kRatio16x9;
     return fillsSurface ? h : std::min(h, w / pictureAspect);
 }
@@ -64,8 +71,8 @@ void ApplyRenderer(const Settings& settings) {
         // A 2.39:1 picture, letterboxed on narrower screens; the game draws the wider view into it.
         VIUnlockAspectRatio();
         AuroraSetViewportFixedAspect(kRatioCinematic);
-    } else if (aspect == kAspect16x9 || !SurfaceWiderThan169()) {
-        // 16:9, or Fill on a surface no wider than 16:9 (the picture is never squashed).
+    } else if (aspect == kAspect16x9 || !SurfaceFillable()) {
+        // 16:9, or Fill on a surface of 16:9 or a shape it keeps bars on (the picture is never squashed).
         VIUnlockAspectRatio();
         AuroraSetViewportPolicy(AURORA_VIEWPORT_16_9);
     } else {
@@ -77,7 +84,8 @@ void ApplyRenderer(const Settings& settings) {
     static constexpr const char* kNames[] = {"original 4:3", "16:9", "fill screen", "cinematic 2.39:1"};
     const char* framing = aspect == kAspect4x3                           ? "4:3 with bars at the sides"
                           : aspect == kAspectCinematic                   ? "2.39:1 with bars"
-                          : aspect == kAspectFill && SurfaceWiderThan169() ? "the whole screen, a wider view"
+                          : aspect == kAspectFill && SurfaceFillable() ? (SurfaceTall() ? "the whole screen, a little less to the sides"
+                                                                                               : "the whole screen, a wider view")
                                                                          : "16:9 with bars on other shapes";
     RT_LOGF(RT_TAG_VI, "display: aspect %s%s (%s), render %.0f lines (%.2gx), surface %ux%u\n",
             kNames[std::clamp(aspect, 0, 3)], aspect != settings.aspect ? " (game booted in 4:3)" : "", framing,
@@ -87,9 +95,10 @@ void ApplyRenderer(const Settings& settings) {
 // Fill on a surface wider than 16:9: the game draws a wider 3D view itself (Hor+: the same height, more to the
 // sides; otherm_widescreen.cpp sets its camera's aspect), its frame is stretched across the surface
 // (AURORA_VIEWPORT_STRETCH), and aurora narrows the game's 16:9 2D layers (HUD, menus) back to their shape.
+// On a taller one (16:10) the same way with the same height: a little less to the sides, the 2D layers lower.
 // Otherwise keep, or put back, the game's own 16:9.
 void ApplyGameCanvas(int32_t aspect) {
-    const bool widened = aspect == kAspectFill && SurfaceWiderThan169();
+    const bool widened = aspect == kAspectFill && SurfaceFillable();
     const float wide = aspect == kAspectCinematic ? kRatioCinematic
                        : widened ? std::min(static_cast<float>(g_surfaceWidth) / static_cast<float>(g_surfaceHeight),
                                             kMaxWideAspect)
@@ -140,12 +149,12 @@ void OnFrameBoundary(uint32_t surfaceWidth, uint32_t surfaceHeight) {
         }
         if (surfaceWidth != 0 && surfaceHeight != 0 &&
             (surfaceWidth != g_surfaceWidth || surfaceHeight != g_surfaceHeight)) {
-            const bool wasWide = SurfaceWiderThan169();
+            const bool wasWide = SurfaceFillable();
             g_surfaceWidth = surfaceWidth;
             g_surfaceHeight = surfaceHeight;
             // Fill switches between stretching and the 16:9 frame as the surface crosses 16:9, and
             // a "match screen" render follows every size.
-            if (SurfaceWiderThan169() != wasWide || g_current.renderScale <= 0.0f) {
+            if (SurfaceFillable() != wasWide || g_current.renderScale <= 0.0f) {
                 g_rendererDirty = true;
             }
         }
@@ -176,7 +185,12 @@ bool GameWidescreen() {
 
 bool SurfaceWide() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    return SurfaceWiderThan169();
+    return SurfaceFillable() && !SurfaceTall();
+}
+
+bool SurfaceFilledTall() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return SurfaceFillable() && SurfaceTall();
 }
 
 } // namespace DisplaySettings
