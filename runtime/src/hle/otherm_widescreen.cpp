@@ -622,7 +622,11 @@ static void PlaceOnTallScreen(DrawKey key, uint32_t layout, float m[16], bool or
     const float middle = 0.5f * (last->second.minY + last->second.maxY);
     const float c = orthographic ? m[5] * middle + m[7] : middle / 240.0f;  // the layout's middle in the game's NDC
     const float d = (anchor == kFollow ? c : std::copysign(1.0f, c)) * (1.0f / lower - 1.0f);
-    if (anchor == kFollow && !orthographic) return;
+    // Only the cursor and markers over the 3D view follow it. A hint box does not: its text, in a layer of its own, stays in
+    // the 16:9 middle, and the box left it behind (its title bar and body apart, some 12 pixels low at 1280x800).
+    const PaneSpread& panes = last->second;
+    const bool small = panes.maxX - panes.minX < 60.0f && panes.maxY - panes.minY < 60.0f;
+    if (anchor == kFollow && (!orthographic || !small)) return;
     if (orthographic) {
         m[7] += d;  // y_ndc = m5 y + m7
     } else {
