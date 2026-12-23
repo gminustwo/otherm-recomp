@@ -58,9 +58,8 @@ them in place.
   (none unless you set one) fires missiles in third person, with or without Other M Redux.
 - **Gyro aiming** (Options > Controls, off by default): in first-person view, turning the controller moves the pointer.
 - **Textures**: Dolphin-style texture packs, with optional prefetch.
-- **HD cutscenes**: upscaled copies of the game's cutscenes play in place of its 640x480 ones, at any resolution and
-  frame rate (a 60 FPS copy plays at 60 FPS). Options > Mods downloads a ready-made set in 1080p, 1440p or 4K. See
-  [HD cutscenes](#hd-cutscenes).
+- **HD cutscenes**: your own upscaled copies of the game's cutscenes play in place of its 640x480 ones, at any
+  resolution and frame rate (a 60 FPS copy plays at 60 FPS). See [HD cutscenes](#hd-cutscenes).
 - **Saves**: imports your Dolphin save.
 - **Cheats**: infinite energy and missiles, 360-degree movement, a minimap that faces north, and Gecko codes (a
   Dolphin game .ini, or codes as pasted from a website, in the cheats folder; Options > Cheats shows them once saved).
@@ -102,15 +101,7 @@ Redux's Classic Controller and Nunchuk support isn't needed here, as the port ha
 
 ## HD cutscenes
 
-**Download a set**: Options > Mods lists the game's cutscenes upscaled to **1080p** (5.3 GB), **1440p** (8.5 GB) and
-**4K** (17.7 GB), from archive.org. Pick one and it downloads in the background, with its progress on that page (you
-can play meanwhile), and plays as soon as it is in. Picking it while it downloads stops it; picking it again continues
-where it stopped, also after quitting the game. Every file is checked against the archive's checksum. The set
-becomes a mod of its own (`UserData/mods/Other M HD Movies 1080p` and so on, on and off in Options > Mods); picking
-its row once it is installed deletes it. Installing another quality turns the one before off. The download uses
-`curl`, which comes with Windows 10 and 11, macOS and SteamOS; it isn't offered on Android yet.
-
-**Your own copies**: the game's cutscene movies (`movie/*.sfd` on the disc) are 640x480 at 29.97 FPS. An upscaled
+The game's cutscene movies (`movie/*.sfd` on the disc) are 640x480 at 29.97 FPS. An upscaled
 copy of one, made with your own tools from your own disc, plays in its place: put it in `UserData/movies` (Options >
 Textures > **Open the HD cutscenes folder**) as `<name>.ivf`, named after the movie it replaces (`dm01to02.ivf` for `movie/dm01to02.sfd`). A copy is AV1
 video in an IVF file, 8 or 10 bits, at any size and frame rate: make it 16:9 (3840x2160, say) from the whole 640x480
@@ -121,10 +112,10 @@ are unchanged, and the copy follows it frame by frame. Options > Textures > **HD
 An AV1 copy saved as `.mp4` only needs its container changed, which keeps every frame as it is:
 `ffmpeg -i dm01to02.mp4 -c copy dm01to02.ivf` (any sound track in it is left out).
 
-A set of copies can also be shared as a mod: a folder with a `movies` folder in it, holding the `.ivf` files.
+A set of copies can also be a mod: a folder with a `movies` folder in it, holding the `.ivf` files.
 
 ```
-Other M HD Movies/
+My HD cutscenes/
   movies/
     dm01to02.ivf
     STAFF_ROLL.ivf

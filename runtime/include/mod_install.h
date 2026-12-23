@@ -42,7 +42,7 @@ struct ZipEntry {
     uint32_t crc = 0;
     uint64_t packed = 0, size = 0, local = 0;  // `local`: where its local header starts
 };
-// Reads `size` bytes at `at` of the zip: a file on disk, or ranges of one on a server (movie_download.cpp).
+// Reads `size` bytes at `at` of the zip: the file on disk.
 using ZipReader = std::function<bool(uint64_t at, void* out, size_t size)>;
 bool ReadZipDirectory(uint64_t zipSize, const ZipReader& read, std::vector<ZipEntry>& entries, std::string& error);
 // Unpacks `zip` into `dest`, refusing entries that would land outside it, streaming each file (store or deflate,
